@@ -75,7 +75,7 @@ Expect `20/100 -> 20/100` and only `unchanged:` findings. Both snippets include 
 
 ## Apply it to your repository
 
-Pick a change you make often. Find the `AGENTS.md` closest to the files you edit. Check it with `check_agents_md`, then compare the current text with a proposed revision. For a monorepo, check package instructions separately. The AGENTS.md tools read only what you give them.
+Pick a change you make often. Find the `AGENTS.md` closest to the files you edit. Check it with `check_agents_md`, then compare the current text with a proposed revision. For a monorepo, check package instructions by path. `check_agents_md` then also reads the AGENTS.md files above that path, up to the server root, and counts criteria they supply as inherited ([nested files](../README.md#nested-agentsmd-files)). Inline text and `compare_agents_md` score only what you give them.
 
 Ask a teammate to follow the revised instructions from a clean checkout. Record the first detail they had to guess. That's a better reason to edit the file than gaining another 15 points.
 

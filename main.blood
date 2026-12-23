@@ -139,6 +139,12 @@ pub struct OutputProperties {
     lines: Property,
     headings: Property,
     findings: ArrayProperty,
+    @std.Json(rename: "ownScore", omit_empty: true)
+    own_score: Option<Property>,
+    @std.Json(omit_empty: true)
+    inherited: Option<ArrayProperty>,
+    @std.Json(omit_empty: true)
+    ancestors: Option<ArrayProperty>,
 }
 
 @derive(std.Json)
@@ -315,6 +321,9 @@ fn report_schema() -> OutputSchema {
             lines: Property { kind: "integer", description: "Number of lines in the file" },
             headings: Property { kind: "integer", description: "Number of Markdown headings outside fenced code" },
             findings: ArrayProperty { kind: "array", items: Property { kind: "string", description: "One suggested fix" }, description: "Suggested fixes, highest weight first" },
+            own_score: .Some(Property { kind: "integer", description: "Only for a nested path: the score of this file alone, before criteria inherited from ancestor AGENTS.md files" }),
+            inherited: .Some(ArrayProperty { kind: "array", items: Property { kind: "string", description: "One inherited criterion and the ancestor that supplies it" }, description: "Only for a nested path: criteria this file lacks that an ancestor AGENTS.md supplies" }),
+            ancestors: .Some(ArrayProperty { kind: "array", items: Property { kind: "string", description: "One ancestor AGENTS.md path relative to the server root" }, description: "Only for a nested path: ancestor AGENTS.md files that were read, nearest first" }),
         },
         required: ["score", "lines", "headings", "findings"],
     }
@@ -335,7 +344,7 @@ fn tools() -> Vec<Tool> {
     let tests = Map.new<str, Property>()
     tests.insert("filter", Property { kind: "string", description: "Run only tests whose name contains this text. Omit to run every test." })
     [
-        tool(TOOL_NAME, "Check AGENTS.md", "Score AGENTS.md coverage out of 100 and suggest fixes. Supply text or path. Commands are never executed.", move check, [], .Some(report_schema()), read_only()),
+        tool(TOOL_NAME, "Check AGENTS.md", "Score AGENTS.md coverage out of 100 and suggest fixes. Supply text or path. A path also reads the AGENTS.md files in parent directories up to the server root, and criteria those ancestors supply count as inherited instead of missing. Commands are never executed.", move check, [], .Some(report_schema()), read_only()),
         tool(COMPARE_TOOL, "Compare AGENTS.md revisions", "Compare two inline AGENTS.md revisions. Report both scores and new, resolved and unchanged findings, even when scores match.", move revisions, ["before", "after"], .None, read_only()),
         tool(BLOOD_CHECK_TOOL, "Check Blood project", "Type-check the Blood project at the server root with the installed compiler. Returns ok, or each diagnostic with its file, line and source excerpt. Writes the compiler's .blood/ cache.", Map.new<str, Property>(), [], .None, writes_cache()),
         tool(BLOOD_SHOW_TOOL, "Show Blood definition", "Show the exact signature and doc comment of a Blood definition from the installed compiler. Use it before calling an API you haven't seen. Writes the .blood/ cache.", move show, ["symbol"], .None, writes_cache()),
@@ -368,6 +377,71 @@ fn is_blank(line: [u8]) -> bool {
         }
     }
     true
+}
+
+/// True when `full` resolves (symlinks expanded) to the server root or something under it.
+/// A path that cannot be resolved counts as outside.
+fn resolves_inside_root(root: str, full: str) -> bool needs { std.sys.Fs } {
+    let root_real: Option<str> = try { .Some(std.sys.Fs.resolve(root)?) } catch { std.sys.IoError { .. } => .None }
+    let real: Option<str> = try { .Some(std.sys.Fs.resolve(full)?) } catch { std.sys.IoError { .. } => .None }
+    let .Some(base) = root_real else {
+        return false
+    }
+    let .Some(target) = real else {
+        return false
+    }
+    if target == base {
+        return true
+    }
+    let prefix = if base.ends_with("/") { base.clone() } else { "${base}/" }
+    target.starts_with(prefix)
+}
+
+/// Reads one ancestor AGENTS.md, or `.None` when it is missing, unreadable, not UTF-8, not a
+/// regular file, or a symlink that resolves outside the server root.
+fn read_ancestor(root: str, full: str) -> Option<str> needs { std.sys.Fs } {
+    let st: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(full)?) } catch { std.sys.IoError { .. } => .None }
+    let .Some(meta) = st else {
+        return .None
+    }
+    if meta.kind != .File && meta.kind != .Symlink {
+        return .None
+    }
+    if !resolves_inside_root(root, full) {
+        return .None
+    }
+    try { .Some(std.sys.Fs.read_text(full)?) } catch {
+        std.sys.IoError { .. } => .None,
+        std.Malformed { .. } => .None,
+    }
+}
+
+/// The AGENTS.md files an agent reads alongside the nested AGENTS.md at `rel`: one in each
+/// parent directory up to and including the server root. Nearest first. Nothing above the
+/// server root is read. A file with any other name is not part of the AGENTS.md chain and
+/// has no ancestors, so it is scored alone.
+fn ancestors_of(root: str, rel: str) -> Vec<Ancestor> needs { std.sys.Fs } {
+    let found = Vec.new<Ancestor>()
+    let checked = std.path.normalize(rel)
+    let name: Option<str> = try { .Some(std.path.file_name(checked)?) } catch { std.NotFound { .. } => .None }
+    if name != .Some("AGENTS.md") {
+        return found
+    }
+    let dir = std.path.parent(checked) ?? ""
+    loop {
+        let candidate = if dir.is_empty() || dir == "." { "AGENTS.md" } else { std.path.join(dir, "AGENTS.md") }
+        if candidate != checked {
+            if read_ancestor(root, std.path.join(root, candidate)) is .Some(text) {
+                found.push(Ancestor { path: candidate.clone(), text })
+            }
+        }
+        if dir.is_empty() || dir == "." {
+            break
+        }
+        let up = std.path.parent(dir) ?? ""
+        dir = if up == "." { "" } else { up }
+    }
+    found
 }
 
 /// Confine `path` to `root`: no absolute paths, no `..` that climbs above the root.
@@ -457,7 +531,7 @@ fn call_tool(id: std.json.Value, era: Era, params: Option<std.json.Value>, root:
     let .Some(contents) = read else {
         return tool_result(id, era, "could not read ${rel}: missing, unreadable, or not UTF-8", .None, true)
     }
-    let report = analyze(contents)
+    let report = analyze_nested(contents, ancestors_of(root, rel))
     tool_result(id, era, render(rel, report), .Some(report), false)
 }
 
@@ -1097,5 +1171,86 @@ test "the root comes from BLOOD_MCP_ROOT when set" {
         let v = std.json.Value.parse(std.sys.Stdio.Capture.stdout_text()?.trim())?
         assert !is_tool_error(v)
         assert result_text(v).starts_with("AGENTS.md: ")
+    }
+}
+
+priv const NESTED_ROOT: str = "# P\n\n## Setup\n\n```sh\nmake\n```\n\n## Test\n\nmake test\n\n## Style\n\nlint, one commit per fix\n"
+
+test "inheritance: a nested path counts criteria from ancestor AGENTS.md files up to the root" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        std.sys.Fs.make_dir_all("/proj/pkg/ui/linux")?
+        std.sys.write_text("/proj/AGENTS.md", NESTED_ROOT)?
+        std.sys.write_text("/proj/pkg/ui/linux/AGENTS.md", "# Linux\n\n## Build\n\n```sh\nmake linux\n```\n\n## Tests\n\nRun `make test-linux`.\n")?
+        let v = parse(handle(legacy(4, "tools/call", "{\"name\":\"check_agents_md\",\"arguments\":{\"path\":\"pkg/ui/linux/AGENTS.md\"}}"), "/proj"))?
+        assert !is_tool_error(v)
+        let text = result_text(v)
+        assert text.starts_with("pkg/ui/linux/AGENTS.md: 100/100")
+        assert text.contains("file alone: 70/100")
+        assert text.contains("inherited: style (15) from AGENTS.md")
+        assert text.contains("inherited: review (15) from AGENTS.md")
+        let sc = v.get("result")?.get("structuredContent")?
+        assert sc.get("score")?.as_u64() == .Some(100)
+        assert sc.get("ownScore")?.as_u64() == .Some(70)
+        assert sc.get("ancestors")?.at(0)?.as_str() == .Some("AGENTS.md")
+    }
+}
+
+test "inheritance: inline text and a root AGENTS.md are scored alone" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        std.sys.Fs.make_dir_all("/proj/pkg")?
+        std.sys.write_text("/proj/AGENTS.md", NESTED_ROOT)?
+        std.sys.write_text("/proj/pkg/AGENTS.md", "# Leaf\n\nRun the tests.\n")?
+        let inline = parse(handle(legacy(4, "tools/call", "{\"name\":\"check_agents_md\",\"arguments\":{\"text\":\"# Leaf\\n\\nRun the tests.\\n\",\"path\":\"pkg/AGENTS.md\"}}"), "/proj"))?
+        assert !result_text(inline).contains("inherited")
+        assert !has_key(inline.get("result")?.get("structuredContent")?, "ownScore")
+        let root = parse(handle(legacy(5, "tools/call", "{\"name\":\"check_agents_md\",\"arguments\":{\"path\":\"AGENTS.md\"}}"), "/proj"))?
+        assert result_text(root).starts_with("AGENTS.md: 100/100")
+        assert !has_key(root.get("result")?.get("structuredContent")?, "ancestors")
+    }
+}
+
+test "inheritance: nothing above the server root is read" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        std.sys.write_text("/AGENTS.md", NESTED_ROOT)?
+        std.sys.Fs.make_dir_all("/proj/pkg")?
+        std.sys.write_text("/proj/pkg/AGENTS.md", "# Leaf\n\n## Tests\n\nRun `make test`.\n")?
+        let v = parse(handle(legacy(4, "tools/call", "{\"name\":\"check_agents_md\",\"arguments\":{\"path\":\"pkg/AGENTS.md\"}}"), "/proj"))?
+        assert !is_tool_error(v)
+        assert !result_text(v).contains("inherited")
+        assert !has_key(v.get("result")?.get("structuredContent")?, "ancestors")
+        let alone = analyze("# Leaf\n\n## Tests\n\nRun `make test`.\n")
+        assert v.get("result")?.get("structuredContent")?.get("score")?.as_u64() == .Some(alone.score)
+    }
+}
+
+test "inheritance: a checked file that is not named AGENTS.md is scored alone" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        std.sys.Fs.make_dir_all("/proj/pkg")?
+        std.sys.write_text("/proj/pkg/AGENTS.md", NESTED_ROOT)?
+        std.sys.write_text("/proj/pkg/notes.md", "# Notes\n\n## Style\n\nlint first.\n")?
+        let found = ancestors_of("/proj", "pkg/notes.md")
+        assert found.is_empty()
+        std.sys.write_text("/proj/AGENTS.md", NESTED_ROOT)?
+        let v = parse(handle(legacy(4, "tools/call", "{\"name\":\"check_agents_md\",\"arguments\":{\"path\":\"pkg/notes.md\"}}"), "/proj"))?
+        assert !result_text(v).contains("read with ancestor")
+        let own = ancestors_of("/proj", "./pkg/AGENTS.md")
+        assert own.len() == 1
+    }
+}
+
+test "inheritance: on the real filesystem an ancestor inside the root is found and one above it is not" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("blood-mcp-inherit")?
+        let base = t.path()
+        defer { std.r#test.TempDir.close(move t)? }
+        std.sys.Fs.make_dir_all(std.path.join(base, "root/pkg"))?
+        std.sys.write_text(std.path.join(base, "AGENTS.md"), NESTED_ROOT)?
+        std.sys.write_text(std.path.join(base, "root/pkg/AGENTS.md"), "# Leaf\n\n## Tests\n\nRun make test.\n")?
+        let above = ancestors_of(std.path.join(base, "root"), "pkg/AGENTS.md")
+        assert above.is_empty()
+        std.sys.write_text(std.path.join(base, "root/AGENTS.md"), NESTED_ROOT)?
+        let inside = ancestors_of(std.path.join(base, "root"), "pkg/AGENTS.md")
+        assert inside.len() == 1
+        assert inside[0].path == "AGENTS.md"
     }
 }

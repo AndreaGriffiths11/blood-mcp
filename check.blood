@@ -6,6 +6,32 @@ pub struct Report {
     lines: u64,
     headings: u64,
     findings: Vec<str>,
+    /// Present only when ancestor AGENTS.md files supplied a criterion: the score of this file alone.
+    @std.Json(rename: "ownScore", omit_empty: true)
+    own_score: Option<u64> = .None,
+    /// Criteria this file lacks that an ancestor AGENTS.md supplies, as "criterion (points) from path".
+    @std.Json(omit_empty: true)
+    inherited: Vec<str> = [],
+    /// Ancestor AGENTS.md files that were read, nearest first. Present only with `inherited`.
+    @std.Json(omit_empty: true)
+    ancestors: Vec<str> = [],
+}
+
+/// An AGENTS.md above the checked file, with its path relative to the server root.
+pub struct Ancestor {
+    path: str,
+    text: str,
+}
+
+/// Which criteria one file meets on its own.
+@derive(Copy)
+struct Signals {
+    setup: bool = false,
+    mentions_tests: bool = false,
+    test_example: bool = false,
+    code_block: bool = false,
+    style: bool = false,
+    review: bool = false,
 }
 
 fn lower(text: str) -> str {
@@ -128,6 +154,26 @@ fn scan_markdown(lines: Vec<str>) -> Markdown {
     md
 }
 
+fn signals(text: str) -> Signals {
+    let low = lower(text)
+    let md = scan_markdown(low.lines())
+    Signals {
+        setup: has_any(low, ["setup", "set up", "install", "installation", "installing", "getting started", "build", "building"]),
+        mentions_tests: mentions_tests(low),
+        test_example: md.test_example,
+        code_block: md.has_block,
+        style: has_any(low, ["style", "styles", "convention", "conventions", "lint", "linter", "linting", "format", "formatted", "formatter", "formatting"]),
+        review: has_any(low, ["pull request", "pull requests", "commit", "commits", "committing", "branch", "branches", "pr", "prs"]),
+    }
+}
+
+const SETUP_FINDING: str = "setup (20): give the install or build command and its prerequisites"
+const TESTS_FINDING: str = "tests (20): show how to run the relevant tests and where to run them"
+const BLOCK_FINDING: str = "code block (15): put a runnable example between matching fences"
+const STYLE_FINDING: str = "style (15): name the formatter, lint command or a project convention"
+const REVIEW_FINDING: str = "review (15): describe what to include in a commit or pull request"
+const TEST_EXAMPLE_FINDING: str = "tests mentioned without a code example: show the exact test command in backticks or a fenced block"
+
 pub fn analyze(text: str) -> Report {
     let low = lower(text)
     let lines = low.lines()
@@ -142,22 +188,22 @@ pub fn analyze(text: str) -> Report {
     if has_any(low, ["setup", "set up", "install", "installation", "installing", "getting started", "build", "building"]) {
         score = score + 20
     } else {
-        findings.push("setup (20): give the install or build command and its prerequisites")
+        findings.push(SETUP_FINDING.clone())
     }
 
     if mentions_tests(low) {
         score = score + 20
         if !md.test_example {
-            findings.push("tests mentioned without a code example: show the exact test command in backticks or a fenced block")
+            findings.push(TEST_EXAMPLE_FINDING.clone())
         }
     } else {
-        findings.push("tests (20): show how to run the relevant tests and where to run them")
+        findings.push(TESTS_FINDING.clone())
     }
 
     if md.has_block {
         score = score + 15
     } else {
-        findings.push("code block (15): put a runnable example between matching fences")
+        findings.push(BLOCK_FINDING.clone())
     }
     if md.unclosed {
         findings.push("unclosed code block: add the matching closing fence")
@@ -166,13 +212,13 @@ pub fn analyze(text: str) -> Report {
     if has_any(low, ["style", "styles", "convention", "conventions", "lint", "linter", "linting", "format", "formatted", "formatter", "formatting"]) {
         score = score + 15
     } else {
-        findings.push("style (15): name the formatter, lint command or a project convention")
+        findings.push(STYLE_FINDING.clone())
     }
 
     if has_any(low, ["pull request", "pull requests", "commit", "commits", "committing", "branch", "branches", "pr", "prs"]) {
         score = score + 15
     } else {
-        findings.push("review (15): describe what to include in a commit or pull request")
+        findings.push(REVIEW_FINDING.clone())
     }
 
     if md.headings >= 3 {
@@ -186,6 +232,118 @@ pub fn analyze(text: str) -> Report {
     }
 
     Report { score, lines: if empty { 0 } else { lines.len() }, headings: md.headings, findings }
+}
+
+/// The nearest ancestor that meets `criterion`, as its path. `.None` when no ancestor does.
+fn supplier(ancestors: Vec<Ancestor>, criterion: fn(Signals) -> bool) -> Option<str> {
+    for a in ancestors {
+        if criterion(signals(a.text)) {
+            return .Some(a.path.clone())
+        }
+    }
+    .None
+}
+
+/// Scores `text` the way an agent reads it: together with the AGENTS.md files above it.
+/// `ancestors` lists those files nearest first. Setup, tests, code block, style and review
+/// count as covered when this file or any ancestor meets them, because agents read the
+/// nearest AGENTS.md plus its parents. Headings, line count, empty files and unclosed
+/// fences describe this file alone and never inherit. With no ancestors the result is
+/// exactly `analyze(text)`.
+pub fn analyze_nested(text: str, ancestors: Vec<Ancestor>) -> Report {
+    let own = analyze(text)
+    if ancestors.is_empty() {
+        return own
+    }
+    let mine = signals(text)
+    let findings = Vec.new<str>()
+    let inherited = Vec.new<str>()
+    let score = own.score
+    let from_setup: Option<str> = if mine.setup { Option.None } else { supplier(ancestors, |s: Signals| s.setup) }
+    let from_tests: Option<str> = if mine.mentions_tests { Option.None } else { supplier(ancestors, |s: Signals| s.mentions_tests) }
+    let from_block: Option<str> = if mine.code_block { Option.None } else { supplier(ancestors, |s: Signals| s.code_block) }
+    let from_style: Option<str> = if mine.style { Option.None } else { supplier(ancestors, |s: Signals| s.style) }
+    let from_review: Option<str> = if mine.review { Option.None } else { supplier(ancestors, |s: Signals| s.review) }
+    if from_setup is .Some(p) {
+        score = score + 20
+        inherited.push("setup (20) from ${p}")
+    }
+    if from_tests is .Some(p) {
+        score = score + 20
+        inherited.push("tests (20) from ${p}")
+    }
+    if from_block is .Some(p) {
+        score = score + 15
+        inherited.push("code block (15) from ${p}")
+    }
+    if from_style is .Some(p) {
+        score = score + 15
+        inherited.push("style (15) from ${p}")
+    }
+    if from_review is .Some(p) {
+        score = score + 15
+        inherited.push("review (15) from ${p}")
+    }
+    // Tests count as shown with an example when this file or any ancestor shows one.
+    let any_mentions = mine.mentions_tests
+    let any_example = mine.test_example
+    for a in ancestors {
+        let s = signals(a.text)
+        any_mentions = any_mentions || s.mentions_tests
+        any_example = any_example || s.test_example
+    }
+    let tests_covered = mine.mentions_tests || from_tests is .Some(_)
+    let example_missing = tests_covered && any_mentions && !any_example
+    let example_listed = false
+    for f in own.findings {
+        if f == SETUP_FINDING && from_setup is .Some(_) {
+            continue
+        }
+        if f == TESTS_FINDING && from_tests is .Some(_) {
+            continue
+        }
+        if f == BLOCK_FINDING && from_block is .Some(_) {
+            continue
+        }
+        if f == STYLE_FINDING && from_style is .Some(_) {
+            continue
+        }
+        if f == REVIEW_FINDING && from_review is .Some(_) {
+            continue
+        }
+        if f == TEST_EXAMPLE_FINDING {
+            if example_missing {
+                findings.push(f.clone())
+                example_listed = true
+            }
+            continue
+        }
+        findings.push(f.clone())
+    }
+    if example_missing && !example_listed {
+        // Keep the advisory next to the other test findings: after setup, before code block.
+        let ordered = Vec.new<str>()
+        let placed = false
+        for f in findings {
+            if !placed && (f == BLOCK_FINDING || f.starts_with("unclosed code block") || f.starts_with("style (") || f.starts_with("review (") || f.starts_with("headings (")) {
+                ordered.push(TEST_EXAMPLE_FINDING.clone())
+                placed = true
+            }
+            ordered.push(f.clone())
+        }
+        if !placed {
+            ordered.push(TEST_EXAMPLE_FINDING.clone())
+        }
+        findings = ordered
+    }
+    let paths = Vec.new<str>()
+    for a in ancestors {
+        paths.push(a.path.clone())
+    }
+    if inherited.is_empty() && findings == own.findings {
+        return own
+    }
+    Report { score, lines: own.lines, headings: own.headings, findings, own_score: .Some(own.score), inherited, ancestors: paths }
 }
 
 pub fn compare(before: Report, after: Report) -> str {
@@ -215,6 +373,20 @@ pub fn render(path: str, r: Report) -> str {
     let line_unit = if r.lines == 1 { "line" } else { "lines" }
     let heading_unit = if r.headings == 1 { "heading" } else { "headings" }
     let out = "${path}: ${r.score}/100 (${r.lines} ${line_unit}, ${r.headings} ${heading_unit})\n"
+    if r.own_score is .Some(_) {
+        let alone = r.own_score ?? r.score
+        let listed = ""
+        for i in 0..r.ancestors.len() {
+            if i > 0 {
+                listed.push(", ")
+            }
+            listed.push(r.ancestors[i])
+        }
+        out.push("  file alone: ${alone}/100; read with ancestor AGENTS.md: ${listed}\n")
+        for item in r.inherited {
+            out.push("  inherited: ${item}\n")
+        }
+    }
     if r.findings.is_empty() {
         out.push("  no findings\n")
     }
@@ -315,4 +487,65 @@ test "reads AGENTS.md through a swapped file system" {
         let text = std.sys.Fs.read_text("AGENTS.md")?
         assert analyze(text).score == 100
     }
+}
+
+const ROOT_TEXT: str = "# Project\n\n## Setup\n\n```sh\nnpm install\nnpm run build\n```\n\n## Tests\n\nRun `npm test` before committing.\n\n## Style\n\nLint with the repo config. Open a pull request per change.\n"
+
+test "with no ancestors a nested check matches the standalone score" {
+    let text = "# LLVM emission\n\n- `blood lint` holds the rules.\n"
+    let nested = analyze_nested(text, [])
+    let alone = analyze(text)
+    assert nested.score == alone.score
+    assert nested.findings == alone.findings
+    assert nested.own_score is .None
+    assert nested.inherited.is_empty()
+    assert render("a/AGENTS.md", nested) == render("a/AGENTS.md", alone)
+    assert std.json.encode(alone) == "{}" || !std.json.encode(alone).contains("ownScore")
+}
+
+test "criteria an ancestor supplies are inherited, headings are not" {
+    let text = "# LLVM emission\n\n- `blood lint` holds the rules.\n"
+    let r = analyze_nested(text, [Ancestor { path: "AGENTS.md", text: ROOT_TEXT }])
+    assert analyze(text).score == 15
+    assert r.score == 85
+    assert r.own_score == .Some(15)
+    assert r.inherited.len() == 4
+    assert r.inherited[0] == "setup (20) from AGENTS.md"
+    assert r.findings.len() == 1
+    assert r.findings[0].starts_with("headings (15)")
+    assert r.ancestors == ["AGENTS.md"]
+    let out = render("compiler/llvm/AGENTS.md", r)
+    assert out.contains("compiler/llvm/AGENTS.md: 85/100")
+    assert out.contains("file alone: 15/100")
+    assert out.contains("inherited: tests (20) from AGENTS.md")
+}
+
+test "the nearest ancestor is credited and later ancestors do not replace the file's own criteria" {
+    let parent = "## Style\n\nRun the formatter.\n"
+    let root = "# Root\n\n## Setup\n\n```sh\nmake\n```\n\n## Style\n\nlint\n"
+    let text = "# Leaf\n\n## Tests\n\nRun `cargo test`.\n\n## Review\n\nOne commit per fix.\n"
+    let r = analyze_nested(text, [Ancestor { path: "pkg/ui/AGENTS.md", text: parent }, Ancestor { path: "AGENTS.md", text: root }])
+    assert r.inherited.contains("style (15) from pkg/ui/AGENTS.md")
+    assert r.inherited.contains("setup (20) from AGENTS.md")
+    assert !r.inherited.contains("tests (20) from AGENTS.md")
+    assert r.score == 100
+}
+
+test "a test example in an ancestor clears the missing-example note" {
+    let text = "# Leaf\n\nRun the tests.\n"
+    let alone = analyze(text)
+    assert alone.findings.contains(TEST_EXAMPLE_FINDING)
+    let r = analyze_nested(text, [Ancestor { path: "AGENTS.md", text: ROOT_TEXT }])
+    assert !r.findings.contains(TEST_EXAMPLE_FINDING)
+    assert r.score == 85
+    let no_example = "# Root\n\n## Setup\n\n```sh\nmake\n```\n\nRun the tests, lint, commit.\n"
+    let kept = analyze_nested("# Leaf\n\nRun the tests.\n", [Ancestor { path: "AGENTS.md", text: no_example }])
+    assert kept.findings.contains(TEST_EXAMPLE_FINDING)
+}
+
+test "ancestors that add nothing leave the report unchanged" {
+    let r = analyze_nested(ROOT_TEXT, [Ancestor { path: "AGENTS.md", text: "# nothing useful\n" }])
+    assert r.score == 100
+    assert r.own_score is .None
+    assert r.inherited.is_empty()
 }

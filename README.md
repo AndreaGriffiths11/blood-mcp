@@ -60,10 +60,10 @@ A type error or a failing test is a normal result. `isError: true` means `blood`
 
 | Tool | Arguments | Result |
 | --- | --- | --- |
-| `check_agents_md` | `{"path":"AGENTS.md"}` or `{"text":"Run the tests."}` | Score, line and heading counts, suggested fixes |
+| `check_agents_md` | `{"path":"AGENTS.md"}` or `{"text":"Run the tests."}` | Score, line and heading counts, suggested fixes. A nested `path` also counts criteria its ancestor AGENTS.md files supply |
 | `compare_agents_md` | `` {"before":"Run the tests.","after":"Run `blood test`."} `` | Both scores and new, resolved and unchanged findings |
 
-Both tools return text; `check_agents_md` also returns the same report as `structuredContent` matching its `outputSchema` (`score`, `lines`, `headings`, `findings`). Non-blank `text` wins over `path`. Comparison takes two **inline strings**, including empty strings for additions or deletions. It never reads Git history or writes files.
+Both tools return text; `check_agents_md` also returns the same report as `structuredContent` matching its `outputSchema` (`score`, `lines`, `headings`, `findings`, plus `ownScore`, `inherited` and `ancestors` when a nested file inherits). Non-blank `text` wins over `path`. Comparison takes two **inline strings**, including empty strings for additions or deletions. It never reads Git history or writes files.
 
 Problems the model can fix come back as tool results with `isError: true` and a message starting `Invalid arguments for tool …` (a missing or wrongly typed argument, a refused or unreadable path). Requests that are malformed at the protocol level (an unknown tool, `arguments` that is not an object) are JSON-RPC `-32602` errors.
 
@@ -83,6 +83,14 @@ Problems the model can fix come back as tool results with `isError: true` and a 
 | Structure | 15 | At least three `#`-style headings outside fenced code |
 
 The [scorer](check.blood) matches whole English words with ASCII case folding. It also flags missing test examples, unclosed fences, empty files and files over 300 lines without deducting extra points. A test example is a test keyword in inline backticks or a non-`#` line of a closed fence. The scanner handles common Markdown patterns, not every Markdown dialect.
+
+### Nested AGENTS.md files
+
+Agents read the AGENTS.md nearest to the files they edit plus the ones above it, so a nested file can leave out what the root already says. When you pass a `path`, `check_agents_md` reads the AGENTS.md in each parent directory up to the server root (`BLOOD_MCP_ROOT`, or the working directory). Setup, testing, code block, style and review count as covered when the file or any ancestor meets them. Those criteria are listed as `inherited`, with the nearest ancestor that supplies them, and `ownScore` shows the score of the file alone. Headings, line count, empty files and unclosed fences describe the file itself and never inherit.
+
+Inline `text` has no location, so it is always scored alone, and so is a file at the root. Nothing above the server root is read, and an ancestor that is a symlink to a file outside the root is skipped. `compare_agents_md` takes two inline strings, so it compares each revision on its own.
+
+For example, `compiler/llvm/AGENTS.md` in [anomalyco/blood](https://github.com/anomalyco/blood) scores 15/100 alone. Read with the root `AGENTS.md`, it scores 85/100: setup, tests, code block and review are inherited, and only its single heading is still a finding.
 
 A nonexistent command can score full points. A concise, useful file in another language can score poorly. Check commands against the project before adopting them.
 
