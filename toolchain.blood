@@ -9,6 +9,9 @@ pub const BLOOD_GUIDE_TOOL: str = "blood_guide"
 pub const BLOOD_TEST_TOOL: str = "blood_test"
 /// Under the TypeScript MCP SDK's 60-second default wait, so its clients see the timeout.
 pub const BLOOD_TIMEOUT_SECONDS: u64 = 50
+/// Long enough for any guide topic or a full `blood check` report. A wildcard such as
+/// `blood show 'std.*'` prints megabytes, which no client can use.
+pub const BLOOD_OUTPUT_LIMIT: u64 = 65536
 
 /// The `blood` arguments for one tool call, or why the call was refused.
 pub enum Plan {
@@ -86,23 +89,152 @@ fn finished(label: str, out: std.sys.Output) -> Ran {
     }
 }
 
-/// Runs the installed `blood` in `root` with an empty stdin. Its output is captured, so it
-/// never reaches this server's stdout, which carries MCP messages.
-pub fn run_blood(root: str, args: Vec<str>) -> Ran needs { std.sys.Process } {
-    let label = "blood ${std.text.join(args, " ")}"
-    let cmd = std.sys.command("blood")
+fn could_not_run(root: str, kind: std.sys.IoKind) -> Ran {
+    .Failed { reason: "could not run blood in ${root}: ${std.text.show(kind)}. Check that blood is on the server's PATH and that the root directory exists." }
+}
+
+/// Runs the installed `blood` in `root`. Stdin is closed at once, so `blood` sees end of
+/// input. Output is captured and never reaches this server's stdout, which carries MCP
+/// messages. `blood` starts in its own process group: a run still going after
+/// `timeout_ns` is stopped together with every process it started, such as a test binary.
+pub fn run_blood_within(root: str, args: Vec<str>, timeout_ns: u64) -> Ran needs { std.sys.Process } {
+    run_program(root, "blood", args, timeout_ns)
+}
+
+/// The runner behind `run_blood_within`, with the program named so a test can start a
+/// stand-in that leaves a child of its own behind.
+fn run_program(root: str, program: str, args: Vec<str>, timeout_ns: u64) -> Ran needs { std.sys.Process } {
+    let label = "${program} ${std.text.join(args, " ")}"
+    let cmd = std.sys.command(program)
+    cmd.args = args.clone()
+    std.sys.in_dir(mut cmd, root)
+    // `std.sys.Process.Test` answers `run_status` and refuses to spawn, so the unit tests
+    // take this path. A real host spawns, which is what puts `blood` in its own group.
+    let started: Option<std.sys.IoChild> = try { .Some(std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?) } catch {
+        std.sys.IoError { kind, .. } => if kind == .Denied {
+            return run_captured(root, program, args, timeout_ns, label)
+        } else {
+            return could_not_run(root, kind)
+        },
+    }
+    let .Some(child) = started else {
+        return .Failed { reason: "could not run blood in ${root}" }
+    }
+    std.sys.IoChild.close_stdin(mut child)
+    let waited: Option<Option<std.sys.Exit>> = try { .Some(child.wait_within(timeout_ns)?) } catch {
+        std.sys.IoError { kind, .. } => {
+            stop_tree(move child)
+            return could_not_run(root, kind)
+        },
+    }
+    let .Some(exited) = waited else {
+        stop_tree(move child)
+        return .Failed { reason: "${label} timed out after ${timeout_ns / 1_000_000_000} seconds" }
+    }
+    if exited is .None {
+        stop_tree(move child)
+        return .Failed { reason: "${label} timed out after ${timeout_ns / 1_000_000_000} seconds" }
+    }
+    try { finished(label, std.sys.IoChild.close(move child)?) } catch {
+        std.sys.IoError { kind, .. } => could_not_run(root, kind),
+    }
+}
+
+/// `blood test` starts each test binary in a process group of its own, so killing `blood`
+/// or its group leaves those binaries running. Their pids are collected while `blood` is
+/// still their parent, then `blood` is stopped, then any of them still alive are killed.
+fn stop_tree(move child: std.sys.IoChild) needs { std.sys.Process } {
+    let root = std.sys.IoChild.pid(child).to_u64()
+    let kids = descendants(root)
+    std.sys.IoChild.abort(move child)
+    for kid in kids {
+        // ESRCH means it already exited. Any other failure leaves a process this server
+        // cannot name to the client, so the timeout result stays the same either way.
+        try { std.sys.Process.kill(kid, std.sys.SIGKILL)? } catch {
+            std.os.Errno { code, .. } => if code != std.os.ESRCH { () },
+        }
+    }
+}
+
+fn descendants(root: u64) -> Vec<u64> needs { std.sys.Process } {
+    let pairs = process_pairs()
+    let found = Vec.new<u64>()
+    let pending = Vec.new<u64>()
+    pending.push(root)
+    let index: u64 = 0
+    while index < pending.len() {
+        let parent = pending[index]
+        index = index + 1
+        for pair in pairs {
+            if pair[1] == parent && pair[0] != root {
+                found.push(pair[0])
+                pending.push(pair[0])
+            }
+        }
+    }
+    found
+}
+
+/// `(pid, parent pid)` for every process `ps` lists. An empty list means the listing failed,
+/// and the timeout then stops only the process group.
+fn process_pairs() -> Vec<Vec<u64>> needs { std.sys.Process } {
+    let cmd = std.sys.command("ps")
+    cmd.args = ["-axo", "pid=,ppid="]
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    cmd.timeout_ns = 5_000_000_000
+    let listed: Option<std.sys.Output> = try { .Some(std.sys.Process.run_status(cmd)?) } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    let .Some(out) = listed else { return Vec.new<Vec<u64>>() }
+    let pairs = Vec.new<Vec<u64>>()
+    for line in std.text.lines(out.stdout) {
+        let cols = Vec.new<str>()
+        for part in std.text.split(line.trim(), " ") {
+            if !part.is_empty() { cols.push(part.clone()) }
+        }
+        if cols.len() >= 2 {
+            let parsed: Option<Vec<u64>> = try {
+                .Some([std.text.parse_u64(cols[0])?, std.text.parse_u64(cols[1])?])
+            } catch {
+                std.Malformed { .. } => .None,
+                std.Overflow { .. } => .None,
+            }
+            if parsed is .Some(pair) { pairs.push(pair) }
+        }
+    }
+    pairs
+}
+
+/// Used only when the process layer refuses to spawn. `run_status` kills the direct child
+/// on timeout and leaves that child's own children running, so a real host does not use it.
+fn run_captured(root: str, program: str, args: Vec<str>, timeout_ns: u64, label: str) -> Ran needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
     cmd.args = args.clone()
     cmd.stdout = .Capture
     cmd.stderr = .Capture
-    cmd.timeout_ns = BLOOD_TIMEOUT_SECONDS * 1_000_000_000
+    cmd.timeout_ns = timeout_ns
     std.sys.in_dir(mut cmd, root)
     try { finished(label, std.sys.Process.run_status(cmd)?) } catch {
         std.sys.IoError { kind, .. } => if kind == .TimedOut {
-            .Failed { reason: "${label} timed out after ${BLOOD_TIMEOUT_SECONDS} seconds" }
+            .Failed { reason: "${label} timed out after ${timeout_ns / 1_000_000_000} seconds" }
         } else {
-            .Failed { reason: "could not run blood in ${root}: ${std.text.show(kind)}. Check that blood is on the server's PATH and that the root directory exists." }
+            could_not_run(root, kind)
         },
     }
+}
+
+pub fn run_blood(root: str, args: Vec<str>) -> Ran needs { std.sys.Process } {
+    run_blood_within(root, args, BLOOD_TIMEOUT_SECONDS * 1_000_000_000)
+}
+
+/// `text` cut to `BLOOD_OUTPUT_LIMIT` bytes on a character boundary, with a line saying so.
+pub fn cap_output(move text: str) -> str {
+    if text.len() <= BLOOD_OUTPUT_LIMIT {
+        return text
+    }
+    let end = text.floor_char_boundary(BLOOD_OUTPUT_LIMIT)
+    "${text[..end]}\n\n[output truncated: ${text.len()} bytes, showing the first ${end}]"
 }
 
 fn output_text(code: i64, stdout: str, stderr: str) -> str {
@@ -169,10 +301,8 @@ pub fn call_toolchain(tool: str, args: std.json.Value, root: str) -> Answer need
         .Run { args: argv } => argv,
     }
     let ran = run_blood(root, command)
-    if tool == BLOOD_CHECK_TOOL {
-        return check_answer(ran)
-    }
-    text_answer(ran, if tool == BLOOD_TEST_TOOL { [0, 1] } else { [0] })
+    let answer = if tool == BLOOD_CHECK_TOOL { check_answer(ran) } else { text_answer(ran, if tool == BLOOD_TEST_TOOL { [0, 1] } else { [0] }) }
+    Answer { text: cap_output(answer.text), is_error: answer.is_error }
 }
 
 // Tests. Outputs are captured from Blood 0.0.19.
@@ -221,4 +351,55 @@ test "toolchain: failing tests are results; refusals and missing definitions are
     let both = text_answer(.Exited { code: 0, stdout: "pub fn inc(x: i64) -> i64\n", stderr: "note\n" }, [0])
     assert !both.is_error && both.text == "pub fn inc(x: i64) -> i64\nnote"
     assert text_answer(.Exited { code: 0, stdout: " \n", stderr: "" }, [0]).text == "blood exited with code 0 and printed nothing"
+}
+
+test "toolchain: output past the limit is cut on a character boundary and says so" {
+    let short = "blood check: ok"
+    assert cap_output(short.clone()) == short
+    let exact = "a".repeat(BLOOD_OUTPUT_LIMIT)
+    assert cap_output(exact.clone()) == exact
+    // One byte short of the limit, then a two-byte character that would straddle it.
+    let wide = "${"a".repeat(BLOOD_OUTPUT_LIMIT - 1)}é and more"
+    let cut = cap_output(wide.clone())
+    assert cut.starts_with("a".repeat(BLOOD_OUTPUT_LIMIT - 1))
+    assert !cut.contains("é")
+    assert cut.ends_with("[output truncated: ${wide.len()} bytes, showing the first ${BLOOD_OUTPUT_LIMIT - 1}]")
+    let long = cap_output("b".repeat(BLOOD_OUTPUT_LIMIT + 10))
+    assert long.contains("[output truncated: ${BLOOD_OUTPUT_LIMIT + 10} bytes, showing the first ${BLOOD_OUTPUT_LIMIT}]")
+}
+
+priv fn still_alive(pid: u64) -> bool needs { std.sys.Process } {
+    try {
+        std.sys.Process.kill(pid, 0)?
+        true
+    } catch {
+        std.os.Errno { .. } => false,
+    }
+}
+
+test "toolchain: a timed-out run also stops the processes it started" {
+    provide { std.sys.Host } {
+        // The stand-in starts a child of its own and records that child's pid, as `blood test`
+        // starts a test binary. A timeout discards the run's output, so the pid goes to a file.
+        let marker = "/tmp/blood-mcp-timeout-${std.sys.Process.pid()}"
+        // `blood test` puts each test binary in its own process group. `setsid` does the same
+        // on Linux; macOS ships perl, which can leave the group with `setpgrp`.
+        let script = "if command -v setsid >/dev/null 2>&1; then setsid sleep 30 & echo $! > ${marker}; else perl -MPOSIX=setpgrp -e 'setpgrp(0,0); exec \"sleep\", \"30\"' & echo $! > ${marker}; fi; wait"
+        let ran = run_program(".", "sh", ["-c", script], 2_000_000_000)
+        assert ran is .Failed { reason } && reason.contains("timed out after 2 seconds")
+        let pid = std.text.parse_u64(std.sys.Fs.read_text(marker)?.trim())?
+        // Signal 0 checks that the pid still exists. A killed child can stay visible as a
+        // zombie until its new parent reaps it, so wait briefly for that.
+        let alive = still_alive(pid)
+        let waits: u64 = 0
+        while alive && waits < 20 {
+            std.sys.Clock.sleep(std.time.Duration { ns: 50_000_000 })
+            alive = still_alive(pid)
+            waits = waits + 1
+        }
+        if alive {
+            std.sys.Process.kill(pid, std.sys.SIGKILL)?
+        }
+        assert !alive
+    }
 }
