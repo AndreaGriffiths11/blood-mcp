@@ -382,9 +382,9 @@ test "toolchain: a timed-out run also stops the processes it started" {
         // The stand-in starts a child of its own and records that child's pid, as `blood test`
         // starts a test binary. A timeout discards the run's output, so the pid goes to a file.
         let marker = "/tmp/blood-mcp-timeout-${std.sys.Process.pid()}"
-        // `blood test` puts each test binary in its own process group. `setsid` does the same
-        // on Linux; macOS ships perl, which can leave the group with `setpgrp`.
-        let script = "if command -v setsid >/dev/null 2>&1; then setsid sleep 30 & echo $! > ${marker}; else perl -MPOSIX=setpgrp -e 'setpgrp(0,0); exec \"sleep\", \"30\"' & echo $! > ${marker}; fi; wait"
+        // `blood test` puts each test binary in its own process group. The stand-in leaves its
+        // group with `setsid`, perl's `setpgrp`, or python3's, whichever the host still has.
+        let script = "if command -v setsid >/dev/null 2>&1; then setsid sleep 30 & elif perl -MPOSIX=setpgrp -e 1 2>/dev/null; then perl -MPOSIX=setpgrp -e 'setpgrp(0,0); exec \"sleep\", \"30\"' & elif python3 -c 'import os; os.setpgrp' 2>/dev/null; then python3 -c 'import os; os.setpgrp(); os.execvp(\"sleep\", [\"sleep\", \"30\"])' & else sleep 30 & fi; echo $! > ${marker}; wait"
         let ran = run_program(".", "sh", ["-c", script], 2_000_000_000)
         assert ran is .Failed { reason } && reason.contains("timed out after 2 seconds")
         let pid = std.text.parse_u64(std.sys.Fs.read_text(marker)?.trim())?
