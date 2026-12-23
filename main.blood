@@ -7,6 +7,7 @@ pub const LATEST_PROTOCOL: str = "2025-06-18"
 /// Environment variable that overrides the directory `path` arguments are confined to.
 pub const ROOT_ENV: str = "BLOOD_MCP_ROOT"
 pub const TOOL_NAME: str = "check_agents_md"
+pub const COMPARE_TOOL: str = "compare_agents_md"
 
 pub const PARSE_ERROR: i64 = -32700
 pub const INVALID_REQUEST: i64 = -32600
@@ -65,16 +66,11 @@ pub struct Property {
 }
 
 @derive(std.Json)
-pub struct Properties {
-    path: Property,
-    text: Property,
-}
-
-@derive(std.Json)
 pub struct InputSchema {
     @std.Json(rename: "type")
     kind: str,
-    properties: Properties,
+    properties: Map<str, Property>,
+    required: Vec<str>,
 }
 
 @derive(std.Json, Copy)
@@ -126,23 +122,11 @@ fn tool_result(id: std.json.Value, text: str, is_error: bool) -> str {
     reply(id, move CallToolResult { content: [Content { kind: "text", text: text.clone() }], is_error })
 }
 
-fn tool() -> Tool {
+fn tool(name: str, description: str, move properties: Map<str, Property>, move required: Vec<str>) -> Tool {
     Tool {
-        name: TOOL_NAME,
-        description: "Score an AGENTS.md file out of 100 and list what an agent would miss. Pass `text` to score inline, or `path` to read a file under the server's root directory. One of the two is required.",
-        input_schema: InputSchema {
-            kind: "object",
-            properties: Properties {
-                path: Property {
-                    kind: "string",
-                    description: "Path to an AGENTS.md file, relative to the server's root (its working directory, or BLOOD_MCP_ROOT). Absolute paths and paths that escape the root are rejected.",
-                },
-                text: Property {
-                    kind: "string",
-                    description: "AGENTS.md contents to score inline. Takes precedence over `path` when non-empty.",
-                },
-            },
-        },
+        name: name.clone(),
+        description: description.clone(),
+        input_schema: InputSchema { kind: "object", properties, required },
         annotations: ToolAnnotations {
             read_only_hint: true,
             destructive_hint: false,
@@ -150,6 +134,19 @@ fn tool() -> Tool {
             open_world_hint: false,
         },
     }
+}
+
+fn tools() -> Vec<Tool> {
+    let check = Map.new<str, Property>()
+    check.insert("path", Property { kind: "string", description: "File relative to BLOOD_MCP_ROOT or the server's working directory." })
+    check.insert("text", Property { kind: "string", description: "Inline AGENTS.md contents. Non-blank text takes precedence over path." })
+    let revisions = Map.new<str, Property>()
+    revisions.insert("before", Property { kind: "string", description: "Original Markdown text. Use an empty string for a new file." })
+    revisions.insert("after", Property { kind: "string", description: "Proposed Markdown text. Use an empty string for a deletion." })
+    [
+        tool(TOOL_NAME, "Score AGENTS.md coverage out of 100 and suggest fixes. Supply text or path. Commands are never executed.", move check, []),
+        tool(COMPARE_TOOL, "Compare two inline AGENTS.md revisions. Report both scores and new, resolved and unchanged findings, even when scores match.", move revisions, ["before", "after"]),
+    ]
 }
 
 fn supported_protocols() -> Vec<str> {
@@ -217,12 +214,21 @@ fn call_tool(id: std.json.Value, params: Option<std.json.Value>, root: str) -> s
     let .Some(name) = name_value.as_str() else {
         return error_reply(id, INVALID_PARAMS, "Invalid params: name must be a string")
     }
-    if name != TOOL_NAME {
+    if name != TOOL_NAME && name != COMPARE_TOOL {
         return error_reply(id, INVALID_PARAMS, "Unknown tool: ${name}")
     }
     let args = field(p, "arguments") ?? std.json.Value.Null
     if !args.is_null() && !args.is_object() {
         return error_reply(id, INVALID_PARAMS, "Invalid params: arguments must be an object")
+    }
+    if name == COMPARE_TOOL {
+        let .Text { value: before } = string_arg(args, "before") else {
+            return error_reply(id, INVALID_PARAMS, "Invalid params: before must be a string")
+        }
+        let .Text { value: after } = string_arg(args, "after") else {
+            return error_reply(id, INVALID_PARAMS, "Invalid params: after must be a string")
+        }
+        return tool_result(id, compare(analyze(before), analyze(after)), false)
     }
     let text = string_arg(args, "text")
     if text is .WrongType {
@@ -313,7 +319,7 @@ pub fn handle(line: [u8], root: str) -> Option<str> needs { std.sys.Fs } {
         return .Some(reply(id, move Empty {}))
     }
     if method == "tools/list" {
-        return .Some(reply(id, move ListToolsResult { tools: [tool()] }))
+        return .Some(reply(id, move ListToolsResult { tools: tools() }))
     }
     if method == "tools/call" {
         return .Some(call_tool(id, params, root))
@@ -405,13 +411,35 @@ test "initialize echoes a supported protocol version and falls back otherwise" {
     }
 }
 
-test "tools/list names the checker and marks it read-only" {
+test "tools/list exposes distinct read-only schemas for checking and comparing" {
     provide { std.sys.MemFs } {
         let v = parse(handle("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}", "."))?
         let t = v.get("result")?.get("tools")?.at(0)?
         assert t.get("name")?.as_str() == .Some(TOOL_NAME)
         assert t.get("annotations")?.get("readOnlyHint")?.as_bool() == .Some(true)
         assert t.get("inputSchema")?.get("type")?.as_str() == .Some("object")
+        assert t.get("inputSchema")?.get("properties")?.get("path")?.get("type")?.as_str() == .Some("string")
+        let diff = v.get("result")?.get("tools")?.at(1)?
+        assert diff.get("name")?.as_str() == .Some(COMPARE_TOOL)
+        assert diff.get("annotations")?.get("readOnlyHint")?.as_bool() == .Some(true)
+        let schema = diff.get("inputSchema")?
+        assert schema.get("required")?.at(0)?.as_str() == .Some("before")
+        assert schema.get("required")?.at(1)?.as_str() == .Some("after")
+        assert schema.get("properties")?.get("before")?.get("type")?.as_str() == .Some("string")
+        assert field(schema.get("properties")?, "path") is .None
+    }
+}
+
+test "comparison accepts an empty baseline but requires two strings" {
+    provide { std.sys.MemFs } {
+        let prefix = "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"compare_agents_md\",\"arguments\":"
+        let v = parse(handle("${prefix}{\"before\":\"\",\"after\":\"Run `blood test`.\"}}}", "."))?
+        assert result_text(v).contains("0/100 -> 20/100")
+        assert result_text(v).contains("resolved: tests (20)")
+        for args in ["{}", "{\"before\":\"a\"}", "{\"before\":false,\"after\":\"b\"}", "{\"before\":\"a\",\"after\":null}"] {
+            let bad = parse(handle("${prefix}${args}}}", "."))?
+            assert error_code(bad) == INVALID_PARAMS
+        }
     }
 }
 

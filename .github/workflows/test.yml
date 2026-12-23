@@ -1,0 +1,43 @@
+name: Check Blood and run the MCP demo
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: linux-x86_64
+            sha256: 1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8
+          - os: macos-15
+            target: macos-arm64
+            sha256: 7cbb55dae59d7224e2d1fb1c6a204a4d360105c258f7a8a0e463637ced922128
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install Blood 0.0.19
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 "https://github.com/anomalyco/blood/releases/download/v0.0.19/blood-0.0.19-${{ matrix.target }}.tar.gz" -o blood.tar.gz
+          echo "${{ matrix.sha256 }}  blood.tar.gz" | shasum -a 256 -c -
+          mkdir toolchain
+          tar -xzf blood.tar.gz -C toolchain
+          echo "$RUNNER_TEMP/toolchain" >> "$GITHUB_PATH"
+      - name: Check, test and exercise the native server
+        run: |
+          blood check
+          blood lint
+          blood test
+          blood build -o blood-mcp
+          python3 examples/demo.py
