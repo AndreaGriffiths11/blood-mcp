@@ -18,6 +18,8 @@ blood run examples/demo/main.blood
 
 The demo client is its own package in [examples/demo](examples/demo/), so the root `blood check` skips it. `blood run` type-checks it before running. To lint it, run `blood check && blood lint` inside that directory.
 
+The README banner comes from [tools/banner](tools/banner/), another separate package. Run `blood pkg fetch` once inside that directory to download its `svg` and `image` dependencies, then `blood run` to rewrite `docs/assets/banner-animated.gif`. Its fonts, Anton and JetBrains Mono, are under the SIL Open Font License, with the license texts beside them in `assets/`.
+
 For a protocol change, also run the official clients and the conformance suite against the rebuilt binary (Node 22 and Python 3.12 or newer):
 
 ```sh

@@ -55,6 +55,8 @@ jobs:
         run: |
           (cd examples/demo && blood check && blood lint)
           blood run examples/demo/main.blood
+      - name: Banner program (Blood)
+        run: (cd tools/banner && blood pkg fetch && blood check && blood lint)
 
       - name: Build for baseline x86-64
         if: runner.os == 'Linux'

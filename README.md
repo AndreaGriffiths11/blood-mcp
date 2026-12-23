@@ -90,11 +90,11 @@ Verification beyond `blood test`: the official [MCP conformance suite](https://g
 
 ## CI
 
-[`ci.yml`](.github/workflows/ci.yml) runs on pushes to `main`, on pull requests, and on demand, for Linux x86-64 and macOS arm64: Blood 0.0.19 from a pinned installer commit and a checksum-verified release archive, `blood check`, `lint`, `test`, `build`, the tutorial demo, and on Linux a `BLOOD_CPU=generic` build, the Python SDK smoke test, and the conformance suite. [`latest.yml`](.github/workflows/latest.yml) runs the same job weekly against the newest Blood release as an early warning; it is not a required check.
+[`ci.yml`](.github/workflows/ci.yml) runs on pushes to `main`, on pull requests, and on demand, for Linux x86-64 and macOS arm64: Blood 0.0.19 from a pinned installer commit and a checksum-verified release archive, `blood check`, `lint`, `test`, `build`, the tutorial demo, a check and lint of the banner program, and on Linux a `BLOOD_CPU=generic` build, the Python SDK smoke test, and the conformance suite. [`latest.yml`](.github/workflows/latest.yml) runs the same job weekly against the newest Blood release as an early warning; it is not a required check.
 
 ## Contribute
 
-The [server](main.blood) handles JSON-RPC over stdio. Blood makes side effects explicit: the server declares `needs { std.sys.Fs }` to read files and `needs { std.sys.Process }` to run the [compiler tools](toolchain.blood). The scorer and comparison run without either. Tests swap in an in-memory filesystem, a process layer that runs nothing, and captured stdio. The [demo client](examples/demo/main.blood) is a separate Blood package that drives the real binary through `std.sys.spawn_io`.
+The [server](main.blood) handles JSON-RPC over stdio. Blood makes side effects explicit: the server declares `needs { std.sys.Fs }` to read files and `needs { std.sys.Process }` to run the [compiler tools](toolchain.blood). The scorer and comparison run without either. Tests swap in an in-memory filesystem, a process layer that runs nothing, and captured stdio. The [demo client](examples/demo/main.blood) is a separate Blood package that drives the real binary through `std.sys.spawn_io`. The banner at the top is Blood too: [tools/banner](tools/banner/main.blood) reads glyph outlines from two OFL fonts, draws each frame with the `svg` package over the painted art, and writes the animated GIF.
 
 Found a misleading result? Start with a small, anonymized Markdown example and the finding you expected. [Contributing](CONTRIBUTING.md) covers local checks and how to add a regression case.
 

@@ -1,0 +1,5 @@
+Package {
+    name: "banner"
+    entry: "banner.main"
+    deps: [Dep { name: "svg", source: .Blood }, Dep { name: "image", source: .Blood }]
+}
