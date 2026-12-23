@@ -305,7 +305,7 @@ pub fn call_toolchain(tool: str, args: std.json.Value, root: str) -> Answer need
     Answer { text: cap_output(answer.text), is_error: answer.is_error }
 }
 
-// Tests. Outputs are captured from Blood 0.0.19.
+// Tests. Outputs are captured from Blood 0.0.20.
 
 priv fn args_of(tool: str, json: str) -> Vec<str> fails { std.json.Bad } {
     match plan(tool, std.json.Value.parse(json)?) {

@@ -1,0 +1,12 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.andreagriffiths11/blood-mcp",
+  "title": "blood-mcp",
+  "description": "Stdio MCP server written in Blood: AGENTS.md scoring and the installed Blood compiler (check, guide, show, test) for the project rooted at BLOOD_MCP_ROOT.",
+  "websiteUrl": "https://github.com/AndreaGriffiths11/blood-mcp#run-the-demo",
+  "repository": {
+    "url": "https://github.com/AndreaGriffiths11/blood-mcp",
+    "source": "github"
+  },
+  "version": "0.1.0"
+}

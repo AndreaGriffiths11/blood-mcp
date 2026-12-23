@@ -2,7 +2,7 @@
 
 ## Build
 
-Use Blood 0.0.19. From the repository root:
+Use Blood 0.0.20. From the repository root:
 
 ```sh
 blood build -o blood-mcp

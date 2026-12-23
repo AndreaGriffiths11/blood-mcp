@@ -37,3 +37,7 @@ Then update the row in [SPEC-CONFORMANCE.md](SPEC-CONFORMANCE.md) that your chan
 - For a tutorial change, keep the [example files](examples/) and [walkthrough](docs/tutorial.md) in sync. The demo checks the findings it teaches.
 
 In a pull request, show the input, the result before and after the change, and how you reproduced it. Keep examples small enough for someone else to run.
+
+## Releases and registry
+
+See [docs/registry.md](docs/registry.md) for version tags, GitHub release assets, and optional MCP Registry publishing. When you cut a release, bump `version` in [server.json](server.json) to match the tag.

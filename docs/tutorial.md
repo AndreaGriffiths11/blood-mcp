@@ -25,7 +25,7 @@ Build the server. Run the tests before sending changes.
 
 Try to follow it from a fresh checkout. Which compiler version do you need? What builds the server? Do the language tests run the compiled binary through an MCP client?
 
-Open the [revised instructions](../examples/after.md). The project uses Blood 0.0.19. `blood test` runs the language tests. To check what a client receives, you also need to rebuild the binary and run `blood run examples/demo/main.blood`. Without the rebuild, you could be checking yesterday's server.
+Open the [revised instructions](../examples/after.md). The project uses Blood 0.0.20. `blood test` runs the language tests. To check what a client receives, you also need to rebuild the binary and run `blood run examples/demo/main.blood`. Without the rebuild, you could be checking yesterday's server.
 
 ## Run a client without a model
 
