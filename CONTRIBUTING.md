@@ -11,10 +11,12 @@ blood check
 blood lint
 blood test
 blood build -o blood-mcp
-python3 examples/demo.py
+blood run examples/demo/main.blood
 ```
 
-`blood check` and `blood test` sync source changes automatically. Rebuild before running the Python client. It launches the on-disk binary.
+`blood check` and `blood test` sync source changes automatically. Rebuild before running the demo. It launches the on-disk binary.
+
+The demo client is its own package in [examples/demo](examples/demo/), so the root `blood check` skips it. `blood run` type-checks it before running. To lint it, run `blood check && blood lint` inside that directory.
 
 For a protocol change, also run the official clients and the conformance suite against the rebuilt binary (Node 22 and Python 3.12 or newer):
 

@@ -51,8 +51,10 @@ jobs:
       - run: blood lint
       - run: blood test
       - run: blood build -o blood-mcp
-      - name: Tutorial demo (raw stdio client)
-        run: python3 examples/demo.py
+      - name: Tutorial demo (Blood client)
+        run: |
+          (cd examples/demo && blood check && blood lint)
+          blood run examples/demo/main.blood
 
       - name: Build for baseline x86-64
         if: runner.os == 'Linux'

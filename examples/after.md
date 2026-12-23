@@ -11,7 +11,7 @@ blood build -o blood-mcp
 ## Tests
 
 Run `blood test` from the repository root.
-If you change a tool's response, also run `python3 examples/demo.py` after rebuilding.
+If you change a tool's response, also run `blood run examples/demo/main.blood` after rebuilding.
 
 ## Review
 

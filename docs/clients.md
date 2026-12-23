@@ -8,7 +8,7 @@ Use a trusted project for `BLOOD_MCP_ROOT`. The server rejects absolute paths an
 
 Run `goose configure`. Select **Add Extension**, then **Command-Line Extension**. Name it `blood-mcp`. Enter the absolute path to the executable as the command, with no arguments. When prompted for environment variables, set `BLOOD_MCP_ROOT` to the absolute path of the project you want to review.
 
-In Goose Desktop, use **Extensions > Add custom extension** with the same command and environment variable. See [Goose extension setup](https://github.com/aaif-goose/goose/blob/main/documentation/docs/getting-started/using-extensions.md).
+In Goose Desktop, use **Extensions > Add custom extension** with the same command and environment variable. See [Goose extension setup](https://goose-docs.ai/docs/getting-started/using-extensions/).
 
 ## Claude Desktop
 
@@ -92,7 +92,7 @@ The checker returns findings, not the source file. For a comparison, supply both
 
 | Symptom | What to check |
 | --- | --- |
-| The binary appears to hang in a terminal | It waits for newline-delimited JSON on stdin. Run `python3 examples/demo.py` from the checkout to exercise it. |
+| The binary appears to hang in a terminal | It waits for newline-delimited JSON on stdin. Run `blood run examples/demo/main.blood` from the checkout to exercise it. |
 | Inline checks work but a file can't be read | Set `BLOOD_MCP_ROOT` explicitly, restart the server and pass a relative path. Check permissions and UTF-8 encoding. |
 | `isError: true` | The tool refused or couldn't read the path, or an argument was missing or of the wrong type. Read the text in `result.content`; it says which argument to fix. |
 | JSON-RPC `-32602` | Check the tool name, and that `arguments` is an object. Under the 2026-07-28 revision, also that `_meta` carries `io.modelcontextprotocol/protocolVersion` and `io.modelcontextprotocol/clientCapabilities`. |

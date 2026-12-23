@@ -2,7 +2,7 @@
 
 Review an [AGENTS.md](https://agents.md/) file and compare proposed edits from any [MCP](https://modelcontextprotocol.io/) client that supports stdio. The server is written in [Blood](https://github.com/anomalyco/blood). It runs locally and never executes commands from the file.
 
-![A tiny paper landscape of two AGENTS.md files connected by a red thread through blood-mcp; a magnifying glass examines a test command as both scores remain 100.](docs/assets/readme-overview.jpg)
+![blood-mcp: an MCP server written in Blood](docs/assets/banner-animated.gif)
 
 If an instruction changes from `` `blood test` `` to “the tests,” the example still scores 100. Here's what `compare_agents_md` reports:
 
@@ -15,7 +15,7 @@ The score measures coverage. An agent still needs the command. [Walk through the
 
 ## Run the demo
 
-You'll need **Blood 0.0.19** and **Python 3.9+**. Only the demo uses Python, with no packages to install. You don't need a model, account or API key.
+You'll need **Blood 0.0.19**. The server and the demo client are both Blood. You don't need a model, account or API key.
 
 On Apple Silicon use macOS 15+ with Xcode Command Line Tools. On Linux x86-64 use glibc 2.27+, Clang 16+ and an AVX2 CPU. Blood is pre-alpha. If you need the compiler, review the [versioned installer](https://github.com/anomalyco/blood/blob/v0.0.19/tools/install/install.sh) before running it:
 
@@ -30,10 +30,10 @@ blood --version
 git clone https://github.com/AndreaGriffiths11/blood-mcp.git
 cd blood-mcp
 blood build -o blood-mcp
-python3 examples/demo.py
+blood run examples/demo/main.blood
 ```
 
-The [demo client](examples/demo.py) discovers the tools, checks [the original file](examples/before.md) (40/100), compares it with [the revision](examples/after.md) (100/100), then removes the test command in memory. It exits with an error if the expected scores or findings change.
+The [demo client](examples/demo/main.blood) starts the server as a subprocess, discovers the tools, checks [the original file](examples/before.md) (40/100), compares it with [the revision](examples/after.md) (100/100), then removes the test command in memory. It exits with an error if the expected scores or findings change.
 
 On Linux, Blood targets `x86-64-v3` by default. To build a binary for older x86-64 targets, use `BLOOD_CPU=generic blood build -o blood-mcp`.
 
@@ -52,7 +52,7 @@ Problems the model can fix come back as tool results with `isError: true` and a 
 
 ## How scoring works
 
-[AGENTS.md has no required fields](https://agents.md/). These weights are local to this project. Neither AAIF nor the AGENTS.md project defines this score.
+[AGENTS.md has no required fields](https://agents.md/). These weights are specific to this project. The format itself doesn't define a score.
 
 | Signal | Points | Examples |
 | --- | ---: | --- |
@@ -79,10 +79,10 @@ Verification beyond `blood test`: the official [MCP conformance suite](https://g
 
 ## Contribute
 
-The [server](main.blood) handles JSON-RPC over stdio. Blood makes filesystem access explicit with `needs { std.sys.Fs }`. The scorer and comparison run without file access. Tests swap in an in-memory filesystem and captured stdio.
+The [server](main.blood) handles JSON-RPC over stdio. Blood makes filesystem access explicit with `needs { std.sys.Fs }`. The scorer and comparison run without file access. Tests swap in an in-memory filesystem and captured stdio. The [demo client](examples/demo/main.blood) is a separate Blood package that drives the real binary through `std.sys.spawn_io`.
 
 Found a misleading result? Start with a small, anonymized Markdown example and the finding you expected. [Contributing](CONTRIBUTING.md) covers local checks and how to add a regression case.
 
 ## License
 
-This project is licensed under the [MIT License](LICENSE). AGENTS.md scoring and contributor guidance are specific to this project and aren't requirements of the AGENTS.md format.
+[MIT](LICENSE)
