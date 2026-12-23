@@ -8,21 +8,49 @@ pub struct Report {
 }
 
 fn lower(text: str) -> str {
-    let out = std.bytes.Bytes.new()
+    let out = std.bytes.Bytes.with_capacity(text.len())
     for i in 0..text.len() {
         let b = text.byte(i)
-        if b >= 65 && b <= 90 {
+        if b >= 'A' && b <= 'Z' {
             out.push_byte(b + 32)
         } else {
             out.push_byte(b)
         }
     }
-    out.to_str() ?? text.clone()
+    std.text.from_utf8_lossy(out)
+}
+
+fn is_word_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+/// True when `word` occurs in `text` as a whole word: not inside `latest` for `test`,
+/// nor inside `committee` for `commit`.
+pub fn has_word(text: str, word: str) -> bool {
+    let n = text.len()
+    let m = word.len()
+    if m == 0 || m > n {
+        return false
+    }
+    loop (from: u64 = 0) {
+        let hit: Option<u64> = try { .Some(text.find_from(word, from)?) } catch { std.NotFound {} => .None }
+        if hit is .Some(at) {
+            let starts = at == 0 || !is_word_byte(text.byte(at - 1))
+            let ends = at + m == n || !is_word_byte(text.byte(at + m))
+            if starts && ends {
+                break true
+            } else {
+                continue(at + 1)
+            }
+        } else {
+            break false
+        }
+    }
 }
 
 fn has_any(text: str, words: Vec<str>) -> bool {
     for w in words {
-        if text.contains(w) {
+        if has_word(text, w) {
             return true
         }
     }
@@ -46,13 +74,13 @@ pub fn analyze(text: str) -> Report {
         return Report { score: 0, lines: 0, headings: 0, findings }
     }
 
-    if has_any(low, ["setup", "install", "getting started", "build"]) {
+    if has_any(low, ["setup", "set up", "install", "installation", "installing", "getting started", "build", "building"]) {
         score = score + 20
     } else {
         findings.push("no setup or build instructions")
     }
 
-    if has_any(low, ["test", "cargo test", "npm test", "pytest", "go test"]) {
+    if has_any(low, ["test", "tests", "testing", "pytest"]) {
         score = score + 20
     } else {
         findings.push("no test command: agents cannot verify their work")
@@ -64,13 +92,13 @@ pub fn analyze(text: str) -> Report {
         findings.push("no code blocks: commands are easier to copy from fences")
     }
 
-    if has_any(low, ["style", "convention", "lint", "format"]) {
+    if has_any(low, ["style", "styles", "convention", "conventions", "lint", "linter", "linting", "format", "formatted", "formatter", "formatting"]) {
         score = score + 15
     } else {
         findings.push("no style or conventions section")
     }
 
-    if has_any(low, ["pull request", "commit", "branch", "pr "]) {
+    if has_any(low, ["pull request", "pull requests", "commit", "commits", "committing", "branch", "branches", "pr", "prs"]) {
         score = score + 15
     } else {
         findings.push("no commit or pull request guidance")
@@ -112,14 +140,55 @@ test "an empty file scores 0" {
     assert r.score == 0
 }
 
-test "score stays in bounds" (seed: u64, mut random: std.Tape) {
-    let n = random.pick(500)
-    let text = ""
-    for i in 0..n {
-        text.push("word ")
+test "keywords match whole words only" {
+    assert has_word("run the tests", "tests")
+    assert has_word("test", "test")
+    assert has_word("a test.", "test")
+    assert !has_word("the latest protest", "test")
+    assert !has_word("a committee", "commit")
+    assert !has_word("my_test_helper", "test")
+    assert !has_word("", "test")
+}
+
+test "look-alike words do not score" {
+    let text = "# A\n# B\n# C\nThe latest protest about information on a committee's lifestyle, then rebuild. ```\n"
+    let r = analyze(text)
+    assert r.score == 30
+    assert r.findings.len() == 4
+}
+
+test "score is the sum of the sections present" (seed: u64, mut random: std.Tape) {
+    let sections: Vec<(str, u64)> = [
+        ("## Setup\n\nnpm install\n\n", 20),
+        ("## Tests\n\nrun the tests\n\n", 20),
+        ("```sh\nmake\n```\n\n", 15),
+        ("## Style\n\nlint first\n\n", 15),
+        ("one commit per fix\n\n", 15),
+    ]
+    let text = "# Intro\n\nsome words about the project, with noise: latest protest subcommittee lifestyles rebuild\n\n"
+    let expected: u64 = 0
+    let headings: u64 = 1
+    let missing: u64 = 0
+    for (body, weight) in sections {
+        if random.pick(2) == 1 {
+            text.push(body)
+            expected = expected + weight
+            if body.starts_with("#") {
+                headings = headings + 1
+            }
+        } else {
+            missing = missing + 1
+        }
+    }
+    if headings >= 3 {
+        expected = expected + 15
+    } else {
+        missing = missing + 1
     }
     let r = analyze(text)
-    assert r.score <= 100
+    assert r.score == expected
+    assert r.findings.len() == missing
+    assert r.headings == headings
 }
 
 test "reads AGENTS.md through a swapped file system" {
