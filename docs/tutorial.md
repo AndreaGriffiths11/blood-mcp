@@ -25,7 +25,7 @@ Build the server. Run the tests before sending changes.
 
 Try to follow it from a fresh checkout. Which compiler version do you need? What builds the server? Do the language tests run the compiled binary through an MCP client?
 
-Open the [revised instructions](../examples/after.md). The project uses Blood 0.0.19. `blood test` runs the language tests. To check what a client receives, you also need to rebuild the binary and run `python3 examples/demo.py`. Without the rebuild, you could be checking yesterday's server.
+Open the [revised instructions](../examples/after.md). The project uses Blood 0.0.19. `blood test` runs the language tests. To check what a client receives, you also need to rebuild the binary and run `blood run examples/demo/main.blood`. Without the rebuild, you could be checking yesterday's server.
 
 ## Run a client without a model
 
@@ -34,10 +34,10 @@ Follow the [setup instructions](../README.md#run-the-demo). From the repository 
 ```sh
 blood test
 blood build -o blood-mcp
-python3 examples/demo.py
+blood run examples/demo/main.blood
 ```
 
-The Python script is a small [Model Context Protocol](https://modelcontextprotocol.io/) client. It starts the binary as a subprocess. You can follow the exchange in [the script](../examples/demo.py):
+The demo is a small [Model Context Protocol](https://modelcontextprotocol.io/) client, also written in Blood. It starts the binary with `std.sys.spawn_io` and talks to it over pipes. You can follow the exchange in [the client](../examples/demo/main.blood):
 
 1. `initialize` negotiates a protocol version. The client sends `notifications/initialized` and expects no reply.
 2. `tools/list` asks what the server offers. Look for `check_agents_md` and `compare_agents_md`. Each tool describes its inputs with a JSON schema.
@@ -79,4 +79,4 @@ Pick a change you make often. Find the `AGENTS.md` closest to the files you edit
 
 Ask a teammate to follow the revised instructions from a clean checkout. Record the first detail they had to guess. That's a better reason to edit the file than gaining another 15 points.
 
-If the gap is in the tool, [contribute a minimal example](../CONTRIBUTING.md). For the underlying projects, see the [AGENTS.md repository](https://github.com/agentsmd/agents.md) and the [MCP contribution guide](https://modelcontextprotocol.io/community/contributing).
+If the gap is in the tool, [open an issue with a minimal example](../CONTRIBUTING.md).

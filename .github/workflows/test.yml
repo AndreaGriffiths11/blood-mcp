@@ -40,4 +40,5 @@ jobs:
           blood lint
           blood test
           blood build -o blood-mcp
-          python3 examples/demo.py
+          (cd examples/demo && blood check && blood lint)
+          blood run examples/demo/main.blood

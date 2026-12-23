@@ -1,0 +1,195 @@
+namespace demo
+
+// A small MCP client. It starts ./blood-mcp, writes one JSON-RPC message per line to the
+// server's stdin, reads one reply per line from its stdout, and checks the results that
+// docs/tutorial.md walks through. From the repository root:
+//
+//     blood build -o blood-mcp
+//     blood run examples/demo/main.blood
+
+struct Mismatch {
+    message: str,
+}
+
+@derive(std.Json)
+struct Request<T> {
+    jsonrpc: str,
+    id: u64,
+    method: str,
+    params: T,
+}
+
+@derive(std.Json)
+struct Notification {
+    jsonrpc: str,
+    method: str,
+}
+
+@derive(std.Json, Copy)
+struct Empty {}
+
+@derive(std.Json)
+struct ClientInfo {
+    name: str,
+    version: str,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct InitializeParams {
+    protocol_version: str,
+    capabilities: Empty,
+    client_info: ClientInfo,
+}
+
+@derive(std.Json)
+struct Call<A> {
+    name: str,
+    arguments: A,
+}
+
+@derive(std.Json)
+struct PathArgs {
+    path: str,
+}
+
+@derive(std.Json)
+struct CompareArgs {
+    before: str,
+    after: str,
+}
+
+fn say(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(text)?
+    std.sys.Stdio.write_out("\n")?
+}
+
+fn member(v: std.json.Value, key: str) -> std.json.Value {
+    v.get(key) ?? std.json.Value.Null
+}
+
+fn send<T: std.Json>(mut server: std.sys.IoChild, message: T) fails { std.sys.IoError } {
+    let line = std.json.encode(message)
+    line.push("\n")
+    server.write_all(line)?
+}
+
+/// Returns the next complete line from the server. Bytes after the newline stay in `pending`.
+fn receive(mut server: std.sys.IoChild, mut pending: std.bytes.Bytes) -> str fails { std.sys.IoError, std.Malformed, Mismatch } {
+    loop {
+        let end = std.bytes.find_byte(pending, 0, pending.len(), '\n')
+        if end < pending.len() {
+            let line = std.text.from_utf8_slice(pending.view_range(0, end))?
+            pending.consume(end + 1)
+            return line
+        }
+        if server.read_stdout_some(mut pending)? == 0 {
+            fail Mismatch { message: "the server exited before replying" }
+        }
+    }
+}
+
+fn request<T: std.Json>(mut server: std.sys.IoChild, mut pending: std.bytes.Bytes, id: u64, method: str, move params: T) -> std.json.Value fails { std.sys.IoError, std.Malformed, std.json.Bad, Mismatch } {
+    send(mut server, Request { jsonrpc: "2.0", id, method: method.clone(), params: move params })?
+    let line = receive(mut server, mut pending)?
+    let reply = std.json.Value.parse(line)?
+    if member(reply, "id").as_u64() != .Some(id) || !member(reply, "result").is_object() {
+        fail Mismatch { message: "${method} failed: ${line}" }
+    }
+    member(reply, "result")
+}
+
+fn call<A: std.Json>(mut server: std.sys.IoChild, mut pending: std.bytes.Bytes, id: u64, name: str, move arguments: A, expected: Vec<str>) needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad, Mismatch } {
+    let result = request(mut server, mut pending, id, "tools/call", move Call { name: name.clone(), arguments: move arguments })?
+    let first = member(result, "content").at(0) ?? std.json.Value.Null
+    let text = member(first, "text").as_str() ?? ""
+    say(text)?
+    if member(result, "isError").as_bool() != .Some(false) {
+        fail Mismatch { message: "${name} returned a tool error" }
+    }
+    for fragment in expected {
+        if !text.contains(fragment) {
+            fail Mismatch { message: "${name}: expected \"${fragment}\"" }
+        }
+    }
+}
+
+fn talk(mut server: std.sys.IoChild, before: str, after: str) needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad, Mismatch } {
+    let pending = std.bytes.Bytes.new()
+    request(mut server, mut pending, 1, "initialize", move InitializeParams {
+        protocol_version: "2025-06-18",
+        capabilities: Empty {},
+        client_info: ClientInfo { name: "agents-md-demo", version: "1" },
+    })?
+    send(mut server, Notification { jsonrpc: "2.0", method: "notifications/initialized" })?
+
+    let tools = member(request(mut server, mut pending, 2, "tools/list", move Empty {})?, "tools")
+    let names = Vec.new<str>()
+    for i in 0..tools.len() {
+        names.push(member(tools.at(i) ?? std.json.Value.Null, "name").as_str() ?? "")
+    }
+    say("Available tools: ${std.text.join(names, ", ")}\n")?
+
+    say("1. Check the original file.")?
+    call(mut server, mut pending, 3, "check_agents_md", move PathArgs { path: "examples/before.md" },
+        ["40/100", "tests mentioned without a code example"])?
+
+    say("2. Add the build and test commands and review guidance.")?
+    call(mut server, mut pending, 4, "compare_agents_md", move CompareArgs { before: before.clone(), after: after.clone() },
+        ["40/100 -> 100/100", "resolved: tests mentioned without a code example"])?
+
+    say("3. Replace `blood test` with 'the tests'.")?
+    let vague = after.replace("`blood test`", "the tests")
+    call(mut server, mut pending, 5, "compare_agents_md", move CompareArgs { before: after.clone(), after: vague },
+        ["100/100 -> 100/100", "new: tests mentioned without a code example"])?
+}
+
+fn read_example(path: str) -> str needs { std.sys.Fs } fails { Mismatch } {
+    let text: Option<str> = try { .Some(std.sys.Fs.read_text(path)?) } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => .None,
+    }
+    let .Some(contents) = text else {
+        fail Mismatch { message: "could not read ${path}; run the demo from the repository root" }
+    }
+    contents
+}
+
+fn run() needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Mismatch } {
+    let before = read_example("examples/before.md")?
+    let after = read_example("examples/after.md")?
+    let started: Option<std.sys.IoChild> = try {
+        .Some(std.sys.spawn_io(std.sys.command("./blood-mcp"), std.sys.SpawnOptions.piped())?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    let .Some(server) = started else {
+        fail Mismatch { message: "could not start ./blood-mcp; run `blood build -o blood-mcp` first" }
+    }
+    let problem: Option<str> = try { talk(mut server, before, after)?; .None } catch {
+        Mismatch { message } => .Some(message),
+        std.sys.IoError { .. } => .Some("lost the connection to the server"),
+        std.Malformed { .. } => .Some("the server sent a line that is not UTF-8"),
+        std.json.Bad { .. } => .Some("the server sent a line that is not JSON"),
+    }
+    if problem is .Some(message) {
+        std.sys.IoChild.abort(move server)
+        fail Mismatch { message }
+    }
+    let clean = try { std.sys.IoChild.close_exit(move server)? is .Code { code: 0 } } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !clean {
+        fail Mismatch { message: "the server did not exit cleanly" }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { std.sys.Host } {
+        try { run()?; 0 } catch {
+            Mismatch { message } => {
+                std.sys.Stdio.eprintln("demo failed: ${message}")
+                1
+            },
+        }
+    }
+}
