@@ -1,0 +1,161 @@
+namespace blood_mcp
+
+@derive(std.Json)
+pub struct Args {
+    path: Option<str>,
+    text: Option<str>,
+}
+
+@derive(std.Json)
+pub struct Params {
+    name: Option<str>,
+    arguments: Option<Args>,
+}
+
+@derive(std.Json)
+pub struct Request {
+    jsonrpc: str,
+    id: Option<u64>,
+    method: str,
+    params: Option<Params>,
+}
+
+fn esc(s: str) -> str {
+    let out = ""
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 34 {
+            out.push("\\\"")
+        } else if b == 92 {
+            out.push("\\\\")
+        } else if b == 10 {
+            out.push("\\n")
+        } else if b == 13 {
+            out.push("\\r")
+        } else if b == 9 {
+            out.push("\\t")
+        } else {
+            out.push(s[i..i + 1])
+        }
+    }
+    out
+}
+
+fn reply(id: u64, result: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":${id},\"result\":${result}}\n"
+}
+
+fn reply_error(id: u64, code: i64, message: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":${id},\"error\":{\"code\":${code},\"message\":\"${esc(message)}\"}}\n"
+}
+
+fn tool_result(text: str, is_error: bool) -> str {
+    "{\"content\":[{\"type\":\"text\",\"text\":\"${esc(text)}\"}],\"isError\":${is_error}}"
+}
+
+pub fn handle(line: str) -> Option<str> needs { std.sys.Fs } {
+    let req = std.json.decode<Request>(line.trim()) ?? Request {
+        jsonrpc: "",
+        id: .None,
+        method: "",
+        params: .None,
+    }
+    if req.method.is_empty() {
+        return .Some(reply_error(0, -32700, "parse error"))
+    }
+    let id = req.id ?? 0
+    let is_notification = req.id.is_none()
+
+    if req.method == "initialize" {
+        return .Some(reply(id, "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"blood-mcp\",\"version\":\"0.1.0\"}}"))
+    }
+    if req.method == "ping" {
+        return .Some(reply(id, "{}"))
+    }
+    if req.method == "tools/list" {
+        return .Some(reply(id, "{\"tools\":[{\"name\":\"check_agents_md\",\"description\":\"Score an AGENTS.md file out of 100 and list what an agent would miss. Pass a path to read from disk, or the file text directly.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path to an AGENTS.md file\"},\"text\":{\"type\":\"string\",\"description\":\"AGENTS.md contents, if not reading from disk\"}}}}]}"))
+    }
+    if req.method == "tools/call" {
+        let params = req.params ?? Params { name: .None, arguments: .None }
+        let name = params.name ?? ""
+        if name != "check_agents_md" {
+            return .Some(reply(id, tool_result("unknown tool: ${name}", true)))
+        }
+        let args = params.arguments ?? Args { path: .None, text: .None }
+        let direct = args.text ?? ""
+        if !direct.is_empty() {
+            return .Some(reply(id, tool_result(render("AGENTS.md", analyze(direct)), false)))
+        }
+        let path = args.path ?? "AGENTS.md"
+        let text = std.sys.Fs.read_text(path) ?? ""
+        if text.is_empty() {
+            return .Some(reply(id, tool_result("could not read ${path} (missing or empty)", true)))
+        }
+        return .Some(reply(id, tool_result(render(path, analyze(text)), false)))
+    }
+    if is_notification {
+        return .None
+    }
+    .Some(reply_error(id, -32601, "method not found: ${req.method}"))
+}
+
+pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let pending = ""
+        loop {
+            let buf = std.bytes.Bytes.new()
+            let n = std.sys.Stdio.read_in(mut buf)?
+            if n == 0 {
+                break
+            }
+            pending.push(buf.to_str() ?? "")
+            let parts = pending.split("\n")
+            let complete = parts.len() - 1
+            for i in 0..complete {
+                if !parts[i].trim().is_empty() {
+                    let out = handle(parts[i])
+                    if out.is_some() {
+                        std.sys.Stdio.write_out(out ?? "")?
+                    }
+                }
+            }
+            pending = parts[complete].clone()
+        }
+    }
+}
+
+test "initialize replies with server info" {
+    provide { std.sys.MemFs } {
+        let out = handle("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"t\",\"version\":\"1\"}}}") ?? ""
+        assert out.contains("\"blood-mcp\"")
+        assert out.contains("\"id\":1")
+    }
+}
+
+test "tools/list names the checker" {
+    provide { std.sys.MemFs } {
+        let out = handle("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}") ?? ""
+        assert out.contains("check_agents_md")
+    }
+}
+
+test "tools/call scores inline text" {
+    provide { std.sys.MemFs } {
+        let out = handle("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"check_agents_md\",\"arguments\":{\"text\":\"# P\\n\\n## Setup\\n\\n```sh\\nmake\\n```\\n\\n## Test\\n\\nmake test\\n\\n## Style\\n\\nlint, one commit per fix\\n\"}}}") ?? ""
+        assert out.contains("100/100")
+    }
+}
+
+test "notifications get no reply" {
+    provide { std.sys.MemFs } {
+        let out = handle("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}")
+        assert out.is_none()
+    }
+}
+
+test "unknown method errors" {
+    provide { std.sys.MemFs } {
+        let out = handle("{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"nope/nope\"}") ?? ""
+        assert out.contains("-32601")
+    }
+}

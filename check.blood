@@ -1,0 +1,131 @@
+namespace blood_mcp
+
+pub struct Report {
+    score: u64,
+    lines: u64,
+    headings: u64,
+    findings: Vec<str>,
+}
+
+fn lower(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b >= 65 && b <= 90 {
+            out.push_byte(b + 32)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() ?? text.clone()
+}
+
+fn has_any(text: str, words: Vec<str>) -> bool {
+    for w in words {
+        if text.contains(w) {
+            return true
+        }
+    }
+    false
+}
+
+pub fn analyze(text: str) -> Report {
+    let low = lower(text)
+    let lines = text.lines()
+    let findings = Vec.new<str>()
+    let score: u64 = 0
+    let headings: u64 = 0
+    for line in lines {
+        if line.trim().starts_with("#") {
+            headings = headings + 1
+        }
+    }
+
+    if text.trim().is_empty() {
+        findings.push("empty file: an agent gets no context at all")
+        return Report { score: 0, lines: 0, headings: 0, findings }
+    }
+
+    if has_any(low, ["setup", "install", "getting started", "build"]) {
+        score = score + 20
+    } else {
+        findings.push("no setup or build instructions")
+    }
+
+    if has_any(low, ["test", "cargo test", "npm test", "pytest", "go test"]) {
+        score = score + 20
+    } else {
+        findings.push("no test command: agents cannot verify their work")
+    }
+
+    if text.contains("```") {
+        score = score + 15
+    } else {
+        findings.push("no code blocks: commands are easier to copy from fences")
+    }
+
+    if has_any(low, ["style", "convention", "lint", "format"]) {
+        score = score + 15
+    } else {
+        findings.push("no style or conventions section")
+    }
+
+    if has_any(low, ["pull request", "commit", "branch", "pr "]) {
+        score = score + 15
+    } else {
+        findings.push("no commit or pull request guidance")
+    }
+
+    if headings >= 3 {
+        score = score + 15
+    } else {
+        findings.push("fewer than 3 headings: hard for an agent to scan")
+    }
+
+    if lines.len() > 300 {
+        findings.push("over 300 lines: long files get skimmed, cut or split")
+    }
+
+    Report { score, lines: lines.len(), headings, findings }
+}
+
+pub fn render(path: str, r: Report) -> str {
+    let out = "${path}: ${r.score}/100 (${r.lines} lines, ${r.headings} headings)\n"
+    if r.findings.is_empty() {
+        out.push("  no findings\n")
+    }
+    for f in r.findings {
+        out.push("  - ${f}\n")
+    }
+    out
+}
+
+test "a complete file scores 100" {
+    let text = "# Project\n\n## Setup\n\n```sh\nnpm install\nnpm run build\n```\n\n## Tests\n\nRun `npm test` before committing.\n\n## Style\n\nLint with the repo config. Open a pull request per change.\n"
+    let r = analyze(text)
+    assert r.score == 100
+    assert r.findings.is_empty()
+}
+
+test "an empty file scores 0" {
+    let r = analyze("")
+    assert r.score == 0
+}
+
+test "score stays in bounds" (seed: u64, mut random: std.Tape) {
+    let n = random.pick(500)
+    let text = ""
+    for i in 0..n {
+        text.push("word ")
+    }
+    let r = analyze(text)
+    assert r.score <= 100
+}
+
+test "reads AGENTS.md through a swapped file system" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("AGENTS.md", "# P\n\n## Setup\n\n```sh\nmake\n```\n\n## Test\n\nmake test\n\n## Style\n\nlint everything, one commit per fix\n")?
+        let text = std.sys.Fs.read_text("AGENTS.md")?
+        assert analyze(text).score == 100
+    }
+}
