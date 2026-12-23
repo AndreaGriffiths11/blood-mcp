@@ -19,13 +19,13 @@ The score measures coverage. An agent still needs the command. [Walk through the
 
 ## Run the demo
 
-You'll need **Blood 0.0.19**. The server and the demo client are both Blood. You don't need a model, account or API key.
+You'll need **Blood 0.0.20**. The server and the demo client are both Blood. You don't need a model, account or API key.
 
-On Apple Silicon use macOS 15+ with Xcode Command Line Tools. On Linux x86-64 use glibc 2.27+, Clang 16+ and an AVX2 CPU. Blood is pre-alpha. If you need the compiler, review the [versioned installer](https://github.com/anomalyco/blood/blob/v0.0.19/tools/install/install.sh) before running it:
+On Apple Silicon use macOS 15+ with Xcode Command Line Tools. On Linux x86-64 use glibc 2.27+, Clang 16+ and an AVX2 CPU. Blood is pre-alpha. If you need the compiler, review the [versioned installer](https://github.com/anomalyco/blood/blob/v0.0.20/tools/install/install.sh) before running it:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/v0.0.19/tools/install/install.sh -o install-blood.sh
-sh install-blood.sh --version 0.0.19
+curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/v0.0.20/tools/install/install.sh -o install-blood.sh
+sh install-blood.sh --version 0.0.20
 export PATH="$HOME/.blood/bin:$PATH"
 blood --version
 ```
@@ -94,7 +94,13 @@ Verification beyond `blood test`: the official [MCP conformance suite](https://g
 
 ## CI
 
-[`ci.yml`](.github/workflows/ci.yml) runs on pushes to `main`, on pull requests, and on demand, for Linux x86-64 and macOS arm64: Blood 0.0.19 from a pinned installer commit and a checksum-verified release archive, `blood check`, `lint`, `test`, `build`, the tutorial demo, a check and lint of the banner program, and on Linux a `BLOOD_CPU=generic` build, the Python SDK smoke test, and the conformance suite. [`latest.yml`](.github/workflows/latest.yml) runs the same job weekly against the newest Blood release as an early warning; it is not a required check.
+[`ci.yml`](.github/workflows/ci.yml) runs on pushes to `main`, on pull requests, and on demand, for Linux x86-64 and macOS arm64: Blood 0.0.20 from a pinned installer commit and a checksum-verified release archive, `blood check`, `lint`, `test`, `build`, the tutorial demo, a check and lint of the banner program, and on Linux a `BLOOD_CPU=generic` build, the Python SDK smoke test, and the conformance suite. [`latest.yml`](.github/workflows/latest.yml) runs the same job weekly against the newest Blood release as an early warning; it is not a required check.
+
+## Discoverability
+
+- **Security:** report concerns as described in [SECURITY.md](SECURITY.md).
+- **MCP Registry:** [server.json](server.json) describes the server for the official registry; see [docs/registry.md](docs/registry.md) for tagging a release and optional publishing.
+- **Releases:** push a `v*` tag to run [release.yml](.github/workflows/release.yml), which attaches Linux and macOS binary archives to a GitHub release.
 
 ## Contribute
 

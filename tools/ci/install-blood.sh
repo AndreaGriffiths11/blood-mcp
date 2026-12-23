@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 # Installs the Blood toolchain for CI without any unpinned `curl | sh`.
 #
-#   BLOOD_VERSION=0.0.19 BLOOD_SHA256=<archive sha256 for this OS/arch> tools/ci/install-blood.sh
+#   BLOOD_VERSION=0.0.20 BLOOD_SHA256=<archive sha256 for this OS/arch> tools/ci/install-blood.sh
 #   BLOOD_VERSION=latest tools/ci/install-blood.sh
 #
 # The installer script itself is fetched at a pinned commit and checked against a pinned

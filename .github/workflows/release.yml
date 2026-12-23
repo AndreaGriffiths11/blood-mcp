@@ -1,0 +1,53 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  assets:
+    name: release (${{ matrix.label }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            label: linux-x86_64
+            sha256: 84c56ebaf9043debfb346ecb1e1463bfe58f95ad533884f2b26b890d7d7d91c7
+          - os: macos-15
+            label: macos-arm64
+            sha256: 37dc883a2d77a5331526331da3afc10ed796ebaae739c5d676e05614f3cd4d92
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Blood 0.0.20
+        env:
+          BLOOD_VERSION: "0.0.20"
+          BLOOD_SHA256: ${{ matrix.sha256 }}
+        run: tools/ci/install-blood.sh
+
+      - name: Build blood-mcp
+        run: blood build -o blood-mcp
+
+      - name: Package archive
+        env:
+          TAG: ${{ github.ref_name }}
+          LABEL: ${{ matrix.label }}
+        run: |
+          archive="blood-mcp-${TAG}-${LABEL}.tar.gz"
+          tar czf "$archive" blood-mcp
+          echo "ARCHIVE=$archive" >> "$GITHUB_ENV"
+
+      - name: Upload to GitHub Release
+        uses: softprops/action-gh-release@a26a2c8a33d04146675f3b3d27ae0f9c813c1a53 # v2.5.0
+        with:
+          files: ${{ env.ARCHIVE }}
+          generate_release_notes: true
