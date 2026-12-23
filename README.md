@@ -2,7 +2,7 @@
 
 Review an [AGENTS.md](https://agents.md/) file and compare proposed edits from any [MCP](https://modelcontextprotocol.io/) client that supports stdio. The server is written in [Blood](https://github.com/anomalyco/blood). It runs locally and never executes commands from the file.
 
-![A tiny paper landscape of two AGENTS.md files connected by a red thread through blood-mcp; a magnifying glass examines a test command as both scores remain 100.](docs/assets/readme-overview.jpg)
+![blood-mcp: an MCP server written in Blood](docs/assets/banner-animated.gif)
 
 If an instruction changes from `` `blood test` `` to “the tests,” the example still scores 100. Here's what `compare_agents_md` reports:
 
