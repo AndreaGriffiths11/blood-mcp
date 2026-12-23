@@ -468,7 +468,7 @@ test "H2: wrong-typed params are -32602 with the request id echoed" {
         assert arr.get("id")?.as_u64() == .Some(78)
         assert error_code(arr) == INVALID_PARAMS
         let not_obj = parse(handle("{\"jsonrpc\":\"2.0\",\"id\":79,\"method\":\"tools/call\",\"params\":{\"name\":\"check_agents_md\",\"arguments\":\"str\"}}", "."))?
-        assert arr.get("id")?.as_u64() == .Some(78)
+        assert not_obj.get("id")?.as_u64() == .Some(79)
         assert error_code(not_obj) == INVALID_PARAMS
     }
 }
