@@ -12,12 +12,12 @@ Suggested **About** fields on GitHub:
 
 ## GitHub release (optional)
 
-1. Bump `version` in `server.json` to match the tag (for example `0.1.0` → tag `v0.1.0`).
+1. Set the same version in `package.blood`, `SERVER_VERSION` in `main.blood`, the server identity line in `SPEC-CONFORMANCE.md`, and `server.json`, then tag `v` plus that version (for example `0.3.0` → tag `v0.3.0`).
 2. Commit, push, and create an annotated tag:
 
    ```sh
-   git tag -a v0.1.0 -m "v0.1.0"
-   git push origin v0.1.0
+   git tag -a v0.3.0 -m "v0.3.0"
+   git push origin v0.3.0
    ```
 
 3. The [release workflow](../.github/workflows/release.yml) builds Linux x86-64 and macOS arm64 binaries and uploads them to the GitHub release.
