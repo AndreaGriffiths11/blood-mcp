@@ -13,7 +13,8 @@ server:
   - server-stateless:sep-2575-server-no-log-without-loglevel
   # Caching hints are only required on endpoints a server implements. blood-mcp declares
   # only the tools capability, so prompts/list, resources/list and resources/templates/list
-  # are -32601; the tools/list and server/discover checks in this scenario are enforced.
+  # are -32601. This scenario still enforces four checks: tools/list caching hints and
+  # wire-schema-valid. It does not call server/discover (that is server-stateless).
   - caching:sep-2549-prompts-list-caching-hints
   - caching:sep-2549-resources-list-caching-hints
   - caching:sep-2549-resources-templates-list-caching-hints
