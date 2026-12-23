@@ -7,8 +7,8 @@ pub const BLOOD_CHECK_TOOL: str = "blood_check"
 pub const BLOOD_SHOW_TOOL: str = "blood_show"
 pub const BLOOD_GUIDE_TOOL: str = "blood_guide"
 pub const BLOOD_TEST_TOOL: str = "blood_test"
-/// The TypeScript MCP SDK stops waiting for a response after 60 seconds by default.
-pub const BLOOD_TIMEOUT_SECONDS: u64 = 60
+/// Under the TypeScript MCP SDK's 60-second default wait, so its clients see the timeout.
+pub const BLOOD_TIMEOUT_SECONDS: u64 = 50
 
 /// The `blood` arguments for one tool call, or why the call was refused.
 pub enum Plan {
@@ -208,7 +208,7 @@ test "toolchain: blood check JSON becomes diagnostics, or a tool error when noth
     assert outside.is_error && outside.text == "no Blood workspace or package found in /tmp"
     let garbled = check_answer(.Exited { code: 0, stdout: "", stderr: "" })
     assert garbled.is_error && garbled.text.contains("printed no JSON")
-    assert check_answer(.Failed { reason: "blood --json check timed out after 60 seconds" }).is_error
+    assert check_answer(.Failed { reason: "blood --json check timed out after 50 seconds" }).is_error
 }
 
 test "toolchain: failing tests are results; refusals and missing definitions are tool errors" {
