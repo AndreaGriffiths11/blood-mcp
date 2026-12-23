@@ -4,6 +4,8 @@ An [MCP](https://modelcontextprotocol.io/) server, written in [Blood](https://gi
 
 ![blood-mcp: an MCP server written in Blood](docs/assets/banner-animated.gif)
 
+<sub>The banner is drawn in Blood too, by [tools/banner](tools/banner/main.blood).</sub>
+
 If an instruction changes from `` `blood test` `` to “the tests,” the example still scores 100. Here's what `compare_agents_md` reports:
 
 ```text
