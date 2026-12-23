@@ -1,3 +1,5 @@
+![blood-mcp: an MCP server written in Blood](banner.png)
+
 # blood-mcp
 
 Review an [AGENTS.md](https://agents.md/) file and compare proposed edits from any [MCP](https://modelcontextprotocol.io/) client that supports stdio. The server is written in [Blood](https://github.com/anomalyco/blood). It runs locally and never executes commands from the file.
