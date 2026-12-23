@@ -1,161 +1,611 @@
 namespace blood_mcp
 
+pub const SERVER_NAME: str = "blood-mcp"
+pub const SERVER_VERSION: str = "0.2.0"
+/// The version we answer with when the client asks for one we don't speak.
+pub const LATEST_PROTOCOL: str = "2025-06-18"
+/// Environment variable that overrides the directory `path` arguments are confined to.
+pub const ROOT_ENV: str = "BLOOD_MCP_ROOT"
+pub const TOOL_NAME: str = "check_agents_md"
+
+pub const PARSE_ERROR: i64 = -32700
+pub const INVALID_REQUEST: i64 = -32600
+pub const METHOD_NOT_FOUND: i64 = -32601
+pub const INVALID_PARAMS: i64 = -32602
+
+// Wire types. Every byte on stdout comes from `std.json.encode` of one of these.
+
 @derive(std.Json)
-pub struct Args {
-    path: Option<str>,
-    text: Option<str>,
+pub struct ErrorBody {
+    code: i64,
+    message: str,
 }
 
 @derive(std.Json)
-pub struct Params {
-    name: Option<str>,
-    arguments: Option<Args>,
-}
-
-@derive(std.Json)
-pub struct Request {
+pub struct ErrorReply {
     jsonrpc: str,
-    id: Option<u64>,
-    method: str,
-    params: Option<Params>,
+    id: std.json.Value,
+    error: ErrorBody,
 }
 
-fn esc(s: str) -> str {
-    let out = ""
-    for i in 0..s.len() {
-        let b = s.byte(i)
-        if b == 34 {
-            out.push("\\\"")
-        } else if b == 92 {
-            out.push("\\\\")
-        } else if b == 10 {
-            out.push("\\n")
-        } else if b == 13 {
-            out.push("\\r")
-        } else if b == 9 {
-            out.push("\\t")
-        } else {
-            out.push(s[i..i + 1])
+@derive(std.Json)
+pub struct Reply<T> {
+    jsonrpc: str,
+    id: std.json.Value,
+    result: T,
+}
+
+@derive(std.Json, Copy)
+pub struct Empty {}
+
+@derive(std.Json)
+pub struct ServerInfo {
+    name: str,
+    version: str,
+}
+
+@derive(std.Json, Copy)
+pub struct Capabilities {
+    tools: Empty,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct InitializeResult {
+    protocol_version: str,
+    capabilities: Capabilities,
+    server_info: ServerInfo,
+}
+
+@derive(std.Json)
+pub struct Property {
+    @std.Json(rename: "type")
+    kind: str,
+    description: str,
+}
+
+@derive(std.Json)
+pub struct Properties {
+    path: Property,
+    text: Property,
+}
+
+@derive(std.Json)
+pub struct InputSchema {
+    @std.Json(rename: "type")
+    kind: str,
+    properties: Properties,
+}
+
+@derive(std.Json, Copy)
+@std.Json(rename_all: "camelCase")
+pub struct ToolAnnotations {
+    read_only_hint: bool,
+    destructive_hint: bool,
+    idempotent_hint: bool,
+    open_world_hint: bool,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Tool {
+    name: str,
+    description: str,
+    input_schema: InputSchema,
+    annotations: ToolAnnotations,
+}
+
+@derive(std.Json)
+pub struct ListToolsResult {
+    tools: Vec<Tool>,
+}
+
+@derive(std.Json)
+pub struct Content {
+    @std.Json(rename: "type")
+    kind: str,
+    text: str,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct CallToolResult {
+    content: Vec<Content>,
+    is_error: bool,
+}
+
+fn reply<T: std.Json>(id: std.json.Value, move result: T) -> str {
+    std.json.encode(Reply { jsonrpc: "2.0", id: id.clone(), result: move result })
+}
+
+fn error_reply(id: std.json.Value, code: i64, message: str) -> str {
+    std.json.encode(ErrorReply { jsonrpc: "2.0", id: id.clone(), error: ErrorBody { code, message: message.clone() } })
+}
+
+fn tool_result(id: std.json.Value, text: str, is_error: bool) -> str {
+    reply(id, move CallToolResult { content: [Content { kind: "text", text: text.clone() }], is_error })
+}
+
+fn tool() -> Tool {
+    Tool {
+        name: TOOL_NAME,
+        description: "Score an AGENTS.md file out of 100 and list what an agent would miss. Pass `text` to score inline, or `path` to read a file under the server's root directory. One of the two is required.",
+        input_schema: InputSchema {
+            kind: "object",
+            properties: Properties {
+                path: Property {
+                    kind: "string",
+                    description: "Path to an AGENTS.md file, relative to the server's root (its working directory, or BLOOD_MCP_ROOT). Absolute paths and paths that escape the root are rejected.",
+                },
+                text: Property {
+                    kind: "string",
+                    description: "AGENTS.md contents to score inline. Takes precedence over `path` when non-empty.",
+                },
+            },
+        },
+        annotations: ToolAnnotations {
+            read_only_hint: true,
+            destructive_hint: false,
+            idempotent_hint: true,
+            open_world_hint: false,
+        },
+    }
+}
+
+fn supported_protocols() -> Vec<str> {
+    ["2025-06-18", "2024-11-05"]
+}
+
+fn field(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    try { .Some(v.get(key)?) } catch { std.NotFound {} => .None }
+}
+
+/// JSON-RPC ids are strings or integers. Numbers with a fraction or exponent are not integers.
+fn is_valid_id(id: std.json.Value) -> bool {
+    match id {
+        .Str { .. } => true,
+        .Number { value } => !value.text.contains(".") && !value.text.contains("e") && !value.text.contains("E"),
+        .Null | .Bool { .. } | .List { .. } | .Object { .. } => false,
+    }
+}
+
+fn is_blank(line: [u8]) -> bool {
+    for i in 0..line.len() {
+        if !std.json.is_ws(line[i]) {
+            return false
         }
     }
-    out
+    true
 }
 
-fn reply(id: u64, result: str) -> str {
-    "{\"jsonrpc\":\"2.0\",\"id\":${id},\"result\":${result}}\n"
-}
-
-fn reply_error(id: u64, code: i64, message: str) -> str {
-    "{\"jsonrpc\":\"2.0\",\"id\":${id},\"error\":{\"code\":${code},\"message\":\"${esc(message)}\"}}\n"
-}
-
-fn tool_result(text: str, is_error: bool) -> str {
-    "{\"content\":[{\"type\":\"text\",\"text\":\"${esc(text)}\"}],\"isError\":${is_error}}"
-}
-
-pub fn handle(line: str) -> Option<str> needs { std.sys.Fs } {
-    let req = std.json.decode<Request>(line.trim()) ?? Request {
-        jsonrpc: "",
-        id: .None,
-        method: "",
-        params: .None,
-    }
-    if req.method.is_empty() {
-        return .Some(reply_error(0, -32700, "parse error"))
-    }
-    let id = req.id ?? 0
-    let is_notification = req.id.is_none()
-
-    if req.method == "initialize" {
-        return .Some(reply(id, "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"blood-mcp\",\"version\":\"0.1.0\"}}"))
-    }
-    if req.method == "ping" {
-        return .Some(reply(id, "{}"))
-    }
-    if req.method == "tools/list" {
-        return .Some(reply(id, "{\"tools\":[{\"name\":\"check_agents_md\",\"description\":\"Score an AGENTS.md file out of 100 and list what an agent would miss. Pass a path to read from disk, or the file text directly.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path to an AGENTS.md file\"},\"text\":{\"type\":\"string\",\"description\":\"AGENTS.md contents, if not reading from disk\"}}}}]}"))
-    }
-    if req.method == "tools/call" {
-        let params = req.params ?? Params { name: .None, arguments: .None }
-        let name = params.name ?? ""
-        if name != "check_agents_md" {
-            return .Some(reply(id, tool_result("unknown tool: ${name}", true)))
-        }
-        let args = params.arguments ?? Args { path: .None, text: .None }
-        let direct = args.text ?? ""
-        if !direct.is_empty() {
-            return .Some(reply(id, tool_result(render("AGENTS.md", analyze(direct)), false)))
-        }
-        let path = args.path ?? "AGENTS.md"
-        let text = std.sys.Fs.read_text(path) ?? ""
-        if text.is_empty() {
-            return .Some(reply(id, tool_result("could not read ${path} (missing or empty)", true)))
-        }
-        return .Some(reply(id, tool_result(render(path, analyze(text)), false)))
-    }
-    if is_notification {
+/// Confine `path` to `root`: no absolute paths, no `..` that climbs above the root.
+pub fn resolve_in_root(root: str, path: str) -> Option<str> {
+    if path.is_empty() || std.path.is_abs(path) {
         return .None
     }
-    .Some(reply_error(id, -32601, "method not found: ${req.method}"))
+    let rel = std.path.normalize(path)
+    if rel == ".." || rel.starts_with("../") {
+        return .None
+    }
+    .Some(std.path.join(root, rel))
+}
+
+enum Arg {
+    Absent,
+    Text { value: str },
+    WrongType,
+}
+
+fn string_arg(args: std.json.Value, key: str) -> Arg {
+    match field(args, key) {
+        .None => .Absent,
+        .Some(v) => match v.as_str() {
+            .Some(value) => .Text { value },
+            .None => if v.is_null() { .Absent } else { .WrongType },
+        },
+    }
+}
+
+fn call_tool(id: std.json.Value, params: Option<std.json.Value>, root: str) -> str needs { std.sys.Fs } {
+    let .Some(p) = params else {
+        return error_reply(id, INVALID_PARAMS, "Invalid params: params must be an object with a tool name")
+    }
+    if !p.is_object() {
+        return error_reply(id, INVALID_PARAMS, "Invalid params: params must be an object with a tool name")
+    }
+    let name_value = field(p, "name") ?? std.json.Value.Null
+    let .Some(name) = name_value.as_str() else {
+        return error_reply(id, INVALID_PARAMS, "Invalid params: name must be a string")
+    }
+    if name != TOOL_NAME {
+        return error_reply(id, INVALID_PARAMS, "Unknown tool: ${name}")
+    }
+    let args = field(p, "arguments") ?? std.json.Value.Null
+    if !args.is_null() && !args.is_object() {
+        return error_reply(id, INVALID_PARAMS, "Invalid params: arguments must be an object")
+    }
+    let text = string_arg(args, "text")
+    if text is .WrongType {
+        return error_reply(id, INVALID_PARAMS, "Invalid params: text must be a string")
+    }
+    let path = string_arg(args, "path")
+    if path is .WrongType {
+        return error_reply(id, INVALID_PARAMS, "Invalid params: path must be a string")
+    }
+    if text is .Text { value } && !value.trim().is_empty() {
+        return tool_result(id, render("AGENTS.md", analyze(value)), false)
+    }
+    let .Text { value: rel } = path else {
+        return error_reply(id, INVALID_PARAMS, "Invalid params: pass a non-empty text or a path")
+    }
+    let .Some(full) = resolve_in_root(root, rel) else {
+        return tool_result(id, "refused ${rel}: path must be relative and stay inside the server root", true)
+    }
+    let read: Option<str> = try { .Some(std.sys.Fs.read_text(full)?) } catch {
+        std.sys.IoError { .. } => .None,
+        std.Malformed { .. } => .None,
+    }
+    let .Some(contents) = read else {
+        return tool_result(id, "could not read ${rel}: missing, unreadable, or not UTF-8", true)
+    }
+    tool_result(id, render(rel, analyze(contents)), false)
+}
+
+fn initialize(id: std.json.Value, params: Option<std.json.Value>) -> str {
+    let requested = match params {
+        .Some(p) => match field(p, "protocolVersion") {
+            .Some(v) => v.as_str() ?? LATEST_PROTOCOL,
+            .None => LATEST_PROTOCOL,
+        },
+        .None => LATEST_PROTOCOL,
+    }
+    let version = if supported_protocols().contains(requested) { requested } else { LATEST_PROTOCOL }
+    reply(id, move InitializeResult {
+        protocol_version: version,
+        capabilities: Capabilities { tools: Empty {} },
+        server_info: ServerInfo { name: SERVER_NAME, version: SERVER_VERSION },
+    })
+}
+
+/// Handles one newline-delimited JSON-RPC message. Returns the response to write, or `.None`
+/// for notifications and blank lines. Never traps on client input.
+pub fn handle(line: [u8], root: str) -> Option<str> needs { std.sys.Fs } {
+    if is_blank(line) {
+        return .None
+    }
+    let utf8_ok = try { std.bytes.validate_utf8(line)?; true } catch { std.Malformed { .. } => false }
+    if !utf8_ok {
+        return .Some(error_reply(.Null, PARSE_ERROR, "Parse error: message is not valid UTF-8"))
+    }
+    let parsed: Option<std.json.Value> = try { .Some(std.json.Value.parse_bytes(line)?) } catch {
+        std.json.Bad { .. } => .None,
+    }
+    let .Some(doc) = parsed else {
+        return .Some(error_reply(.Null, PARSE_ERROR, "Parse error"))
+    }
+    if doc.is_array() {
+        return .Some(error_reply(.Null, INVALID_REQUEST, "Invalid Request: batch requests are not supported"))
+    }
+    if !doc.is_object() {
+        return .Some(error_reply(.Null, INVALID_REQUEST, "Invalid Request: expected a JSON object"))
+    }
+    // A message without an `id` member is a notification and never gets a response.
+    let .Some(id) = field(doc, "id") else {
+        return .None
+    }
+    if !is_valid_id(id) {
+        return .Some(error_reply(.Null, INVALID_REQUEST, "Invalid Request: id must be a string or an integer"))
+    }
+    let version = field(doc, "jsonrpc") ?? std.json.Value.Null
+    if (version.as_str() ?? "") != "2.0" {
+        return .Some(error_reply(id, INVALID_REQUEST, "Invalid Request: jsonrpc must be \"2.0\""))
+    }
+    let method_value = field(doc, "method") ?? std.json.Value.Null
+    let .Some(method) = method_value.as_str() else {
+        return .Some(error_reply(id, INVALID_REQUEST, "Invalid Request: method must be a string"))
+    }
+    let params = field(doc, "params")
+
+    if method == "initialize" {
+        return .Some(initialize(id, params))
+    }
+    if method == "ping" {
+        return .Some(reply(id, move Empty {}))
+    }
+    if method == "tools/list" {
+        return .Some(reply(id, move ListToolsResult { tools: [tool()] }))
+    }
+    if method == "tools/call" {
+        return .Some(call_tool(id, params, root))
+    }
+    .Some(error_reply(id, METHOD_NOT_FOUND, "Method not found: ${method}"))
+}
+
+/// Reads stdin as raw bytes, splits on `\n` at the byte level, and answers each complete line.
+/// A read boundary inside a multibyte character cannot lose data: bytes stay buffered until
+/// their line is complete.
+pub fn serve() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let root = std.sys.Env.var_non_empty(ROOT_ENV) ?? "."
+    let pending = std.bytes.Bytes.new()
+    loop {
+        let n = std.sys.Stdio.read_in(mut pending)?
+        if n == 0 {
+            break
+        }
+        loop {
+            let end = std.bytes.find_byte(pending, 0, pending.len(), '\n')
+            if end == pending.len() {
+                break
+            }
+            let out = handle(pending.view_range(0, end), root)
+            if out is .Some(text) {
+                std.sys.Stdio.write_out(text)?
+                std.sys.Stdio.write_out("\n")?
+            }
+            pending.consume(end + 1)
+        }
+    }
+    if !pending.is_empty() {
+        let out = handle(pending, root)
+        if out is .Some(text) {
+            std.sys.Stdio.write_out(text)?
+            std.sys.Stdio.write_out("\n")?
+        }
+    }
 }
 
 pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
     provide { std.sys.Host } {
-        let pending = ""
-        loop {
-            let buf = std.bytes.Bytes.new()
-            let n = std.sys.Stdio.read_in(mut buf)?
-            if n == 0 {
-                break
-            }
-            pending.push(buf.to_str() ?? "")
-            let parts = pending.split("\n")
-            let complete = parts.len() - 1
-            for i in 0..complete {
-                if !parts[i].trim().is_empty() {
-                    let out = handle(parts[i])
-                    if out.is_some() {
-                        std.sys.Stdio.write_out(out ?? "")?
-                    }
-                }
-            }
-            pending = parts[complete].clone()
-        }
+        serve()?
     }
 }
 
-test "initialize replies with server info" {
-    provide { std.sys.MemFs } {
-        let out = handle("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"t\",\"version\":\"1\"}}}") ?? ""
-        assert out.contains("\"blood-mcp\"")
-        assert out.contains("\"id\":1")
+// Tests. Each one below names the review finding it guards against.
+
+priv fn parse(out: Option<str>) -> std.json.Value fails { std.json.Bad } {
+    std.json.Value.parse(out ?? "null")?
+}
+
+priv fn error_code(v: std.json.Value) -> i64 {
+    match field(v, "error") {
+        .Some(e) => match field(e, "code") { .Some(c) => c.as_i64() ?? 0, .None => 0 },
+        .None => 0,
     }
 }
 
-test "tools/list names the checker" {
+priv fn error_message(v: std.json.Value) -> str {
+    match field(v, "error") {
+        .Some(e) => match field(e, "message") { .Some(m) => m.as_str() ?? "", .None => "" },
+        .None => "",
+    }
+}
+
+priv fn result_text(v: std.json.Value) -> str {
+    let r = field(v, "result") ?? std.json.Value.Null
+    let content = field(r, "content") ?? std.json.Value.Null
+    let first = content.at(0) ?? std.json.Value.Null
+    match field(first, "text") { .Some(t) => t.as_str() ?? "", .None => "" }
+}
+
+priv fn is_tool_error(v: std.json.Value) -> bool {
+    let r = field(v, "result") ?? std.json.Value.Null
+    match field(r, "isError") { .Some(b) => b.as_bool() ?? false, .None => false }
+}
+
+test "initialize echoes a supported protocol version and falls back otherwise" {
     provide { std.sys.MemFs } {
-        let out = handle("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}") ?? ""
-        assert out.contains("check_agents_md")
+        let v = parse(handle("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"t\",\"version\":\"1\"}}}", "."))?
+        let r = v.get("result")?
+        assert r.get("protocolVersion")?.as_str() == .Some("2024-11-05")
+        assert r.get("serverInfo")?.get("name")?.as_str() == .Some(SERVER_NAME)
+        let old = parse(handle("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\"}}", "."))?
+        assert old.get("result")?.get("protocolVersion")?.as_str() == .Some(LATEST_PROTOCOL)
+        let none = parse(handle("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}", "."))?
+        assert none.get("result")?.get("protocolVersion")?.as_str() == .Some(LATEST_PROTOCOL)
+    }
+}
+
+test "tools/list names the checker and marks it read-only" {
+    provide { std.sys.MemFs } {
+        let v = parse(handle("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}", "."))?
+        let t = v.get("result")?.get("tools")?.at(0)?
+        assert t.get("name")?.as_str() == .Some(TOOL_NAME)
+        assert t.get("annotations")?.get("readOnlyHint")?.as_bool() == .Some(true)
+        assert t.get("inputSchema")?.get("type")?.as_str() == .Some("object")
     }
 }
 
 test "tools/call scores inline text" {
     provide { std.sys.MemFs } {
-        let out = handle("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"check_agents_md\",\"arguments\":{\"text\":\"# P\\n\\n## Setup\\n\\n```sh\\nmake\\n```\\n\\n## Test\\n\\nmake test\\n\\n## Style\\n\\nlint, one commit per fix\\n\"}}}") ?? ""
-        assert out.contains("100/100")
+        let v = parse(handle("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"check_agents_md\",\"arguments\":{\"text\":\"# P\\n\\n## Setup\\n\\n```sh\\nmake\\n```\\n\\n## Test\\n\\nmake test\\n\\n## Style\\n\\nlint, one commit per fix\\n\"}}}", "."))?
+        assert !is_tool_error(v)
+        assert result_text(v).contains("100/100")
     }
 }
 
-test "notifications get no reply" {
+test "tools/call reads a path under the root through a swapped file system" {
     provide { std.sys.MemFs } {
-        let out = handle("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}")
-        assert out.is_none()
+        std.sys.Fs.make_dir_all("/proj/docs")?
+        std.sys.write_text("/proj/docs/AGENTS.md", "# P\n\n## Setup\n\n```sh\nmake\n```\n\n## Test\n\nmake test\n\n## Style\n\nlint, one commit per fix\n")?
+        let v = parse(handle("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"check_agents_md\",\"arguments\":{\"path\":\"docs/../docs/AGENTS.md\"}}}", "/proj"))?
+        assert !is_tool_error(v)
+        assert result_text(v).contains("100/100")
     }
 }
 
-test "unknown method errors" {
+test "M1: absolute paths and escapes above the root are refused as tool errors" {
     provide { std.sys.MemFs } {
-        let out = handle("{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"nope/nope\"}") ?? ""
-        assert out.contains("-32601")
+        std.sys.Fs.make_dir_all("/etc")?
+        std.sys.write_text("/etc/passwd", "root:x:0:0\n")?
+        std.sys.Fs.make_dir_all("/proj")?
+        for p in ["/etc/passwd", "../etc/passwd", "..", "a/../../etc/passwd"] {
+            let v = parse(handle("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"check_agents_md\",\"arguments\":{\"path\":\"${p}\"}}}", "/proj"))?
+            assert is_tool_error(v)
+            assert result_text(v).contains("inside the server root")
+        }
+        assert resolve_in_root("/proj", "a/../b.md") == .Some("/proj/b.md")
+        assert resolve_in_root("/proj", "") is .None
+    }
+}
+
+test "M4: neither path nor non-empty text is -32602" {
+    provide { std.sys.MemFs } {
+        for args in ["{}", "{\"text\":\"\"}", "{\"text\":\"   \"}", "null"] {
+            let v = parse(handle("{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{\"name\":\"check_agents_md\",\"arguments\":${args}}}", "."))?
+            assert error_code(v) == INVALID_PARAMS
+        }
+        let no_params = parse(handle("{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\"}", "."))?
+        assert error_code(no_params) == INVALID_PARAMS
+    }
+}
+
+test "H2: wrong-typed params are -32602 with the request id echoed" {
+    provide { std.sys.MemFs } {
+        let v = parse(handle("{\"jsonrpc\":\"2.0\",\"id\":77,\"method\":\"tools/call\",\"params\":{\"name\":\"check_agents_md\",\"arguments\":{\"text\":5}}}", "."))?
+        assert v.get("id")?.as_u64() == .Some(77)
+        assert error_code(v) == INVALID_PARAMS
+        let arr = parse(handle("{\"jsonrpc\":\"2.0\",\"id\":78,\"method\":\"tools/call\",\"params\":{\"name\":\"check_agents_md\",\"arguments\":{\"path\":[\"a\"]}}}", "."))?
+        assert arr.get("id")?.as_u64() == .Some(78)
+        assert error_code(arr) == INVALID_PARAMS
+        let not_obj = parse(handle("{\"jsonrpc\":\"2.0\",\"id\":79,\"method\":\"tools/call\",\"params\":{\"name\":\"check_agents_md\",\"arguments\":\"str\"}}", "."))?
+        assert arr.get("id")?.as_u64() == .Some(78)
+        assert error_code(not_obj) == INVALID_PARAMS
+    }
+}
+
+test "M5: string ids and large integer ids are echoed verbatim" {
+    provide { std.sys.MemFs } {
+        let s = parse(handle("{\"jsonrpc\":\"2.0\",\"id\":\"abc\",\"method\":\"ping\"}", "."))?
+        assert s.get("id")?.as_str() == .Some("abc")
+        assert s.get("result")?.is_object()
+        let big = handle("{\"jsonrpc\":\"2.0\",\"id\":18446744073709551616,\"method\":\"ping\"}", ".") ?? ""
+        assert big.contains("\"id\":18446744073709551616")
+        let neg = parse(handle("{\"jsonrpc\":\"2.0\",\"id\":-1,\"method\":\"ping\"}", "."))?
+        assert neg.get("id")?.as_i64() == .Some(-1)
+    }
+}
+
+test "L1: notifications never get a reply, even for known methods" {
+    provide { std.sys.MemFs } {
+        assert handle("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}", ".") is .None
+        assert handle("{\"jsonrpc\":\"2.0\",\"method\":\"ping\"}", ".") is .None
+        assert handle("{\"jsonrpc\":\"2.0\",\"method\":\"tools/call\",\"params\":{\"name\":\"check_agents_md\",\"arguments\":{\"text\":\"x\"}}}", ".") is .None
+        assert handle("   \r", ".") is .None
+    }
+}
+
+test "H2/L2: parse errors are -32700 with a null id; invalid requests are -32600" {
+    provide { std.sys.MemFs } {
+        let bad = parse(handle("{not json", "."))?
+        assert error_code(bad) == PARSE_ERROR
+        assert bad.get("id")?.is_null()
+        for line in ["{\"jsonrpc\":\"2.0\",\"id\":null,\"method\":\"ping\"}", "{\"jsonrpc\":\"2.0\",\"id\":1.5,\"method\":\"ping\"}", "{\"jsonrpc\":\"2.0\",\"id\":true,\"method\":\"ping\"}", "[]", "[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}]", "\"str\""] {
+            let v = parse(handle(line, "."))?
+            assert error_code(v) == INVALID_REQUEST
+            assert v.get("id")?.is_null()
+        }
+        let wrong_version = parse(handle("{\"jsonrpc\":\"1.0\",\"id\":9,\"method\":\"ping\"}", "."))?
+        assert error_code(wrong_version) == INVALID_REQUEST
+        assert wrong_version.get("id")?.as_u64() == .Some(9)
+        let no_method = parse(handle("{\"jsonrpc\":\"2.0\",\"id\":9}", "."))?
+        assert error_code(no_method) == INVALID_REQUEST
+        let unknown = parse(handle("{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"nope/nope\"}", "."))?
+        assert error_code(unknown) == METHOD_NOT_FOUND
+    }
+}
+
+test "M2: an unknown tool is a -32602 protocol error" {
+    provide { std.sys.MemFs } {
+        let v = parse(handle("{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{\"name\":\"nope\",\"arguments\":{}}}", "."))?
+        assert error_code(v) == INVALID_PARAMS
+        assert error_message(v) == "Unknown tool: nope"
+        let no_name = parse(handle("{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{\"arguments\":{}}}", "."))?
+        assert error_code(no_name) == INVALID_PARAMS
+    }
+}
+
+test "C1: non-ASCII in echoed strings is answered, not trapped" {
+    provide { std.sys.MemFs } {
+        let path = parse(handle("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"check_agents_md\",\"arguments\":{\"path\":\"docs/résumé-😀.md\"}}}", "."))?
+        assert is_tool_error(path)
+        assert result_text(path).contains("résumé-😀")
+        let name = parse(handle("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ünï😀\"}}", "."))?
+        assert error_message(name) == "Unknown tool: ünï😀"
+        let method = parse(handle("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"méthod/😀\"}", "."))?
+        assert error_code(method) == METHOD_NOT_FOUND
+        assert error_message(method) == "Method not found: méthod/😀"
+    }
+}
+
+test "H3: control characters in echoed strings come back as valid JSON" {
+    provide { std.sys.MemFs } {
+        let raw = handle("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"a\\\"b\\\\c\\u0007\\b\\f\\n\\u0001\"}", ".") ?? ""
+        for i in 0..raw.len() {
+            assert raw.byte(i) >= 32
+        }
+        let v = std.json.Value.parse(raw)?
+        assert error_message(v) == "Method not found: a\"b\\c\u{7}\u{8}\u{c}\n\u{1}"
+        let path = handle("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"check_agents_md\",\"arguments\":{\"path\":\"x\\\"y\\n\\u0001z\"}}}", ".") ?? ""
+        assert std.json.Value.parse(path)?.get("result")?.get("isError")?.as_bool() == .Some(true)
+    }
+}
+
+priv fn count_lines(text: str) -> u64 {
+    let n: u64 = 0
+    for l in text.lines() {
+        if !l.trim().is_empty() {
+            n = n + 1
+        }
+    }
+    n
+}
+
+test "H1: a multibyte character split across a 4096-byte read is not dropped" {
+    provide { std.sys.Stdio.Capture, std.sys.MemFs, std.sys.Env.Test } {
+        let prefix = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"check_agents_md\",\"arguments\":{\"text\":\""
+        // Byte 4096 must land between the two bytes of an "é" (see probe4.py in the review).
+        let line = if (4096 - prefix.len()) % 2 == 0 { " ${prefix}" } else { prefix.clone() }
+        for i in 0..3000 {
+            line.push("é")
+        }
+        line.push("\"}}}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n")
+        std.sys.Stdio.Capture.feed_text(line)
+        serve()?
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert count_lines(out) == 2
+        let first = std.json.Value.parse(out.lines()[0])?
+        assert first.get("id")?.as_u64() == .Some(1)
+        assert !is_tool_error(first)
+        let second = std.json.Value.parse(out.lines()[1])?
+        assert second.get("id")?.as_u64() == .Some(2)
+    }
+}
+
+test "H1: an invalid UTF-8 line is a parse error and the next message still gets answered" {
+    provide { std.sys.Stdio.Capture, std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Stdio.Capture.feed(b"\xff\xfe{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n")
+        std.sys.Stdio.Capture.feed_text("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}")
+        serve()?
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert count_lines(out) == 2
+        let first = std.json.Value.parse(out.lines()[0])?
+        assert error_code(first) == PARSE_ERROR
+        assert first.get("id")?.is_null()
+        let second = std.json.Value.parse(out.lines()[1])?
+        assert second.get("id")?.as_u64() == .Some(2)
+        assert second.get("result")?.is_object()
+    }
+}
+
+test "the root comes from BLOOD_MCP_ROOT when set" {
+    provide { std.sys.Stdio.Capture, std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Fs.make_dir_all("/elsewhere")?
+        std.sys.write_text("/elsewhere/AGENTS.md", "# only a title\n")?
+        std.sys.Env.Test.set(ROOT_ENV, "/elsewhere")
+        std.sys.Stdio.Capture.feed_text("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"check_agents_md\",\"arguments\":{\"path\":\"AGENTS.md\"}}}\n")
+        serve()?
+        let v = std.json.Value.parse(std.sys.Stdio.Capture.stdout_text()?.trim())?
+        assert !is_tool_error(v)
+        assert result_text(v).starts_with("AGENTS.md: ")
     }
 }
