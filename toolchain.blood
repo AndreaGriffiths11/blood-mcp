@@ -1,0 +1,224 @@
+namespace blood_mcp
+
+// Tools that run the installed `blood` compiler in the server root, so an agent gets the
+// diagnostics, signatures, guides and test results of the version it is writing against.
+
+pub const BLOOD_CHECK_TOOL: str = "blood_check"
+pub const BLOOD_SHOW_TOOL: str = "blood_show"
+pub const BLOOD_GUIDE_TOOL: str = "blood_guide"
+pub const BLOOD_TEST_TOOL: str = "blood_test"
+/// The TypeScript MCP SDK stops waiting for a response after 60 seconds by default.
+pub const BLOOD_TIMEOUT_SECONDS: u64 = 60
+
+/// The `blood` arguments for one tool call, or why the call was refused.
+pub enum Plan {
+    Run { args: Vec<str> },
+    Reject { message: str },
+}
+
+/// What one `blood` run produced. `Failed` means it never exited on its own.
+pub enum Ran {
+    Failed { reason: str },
+    Exited { code: i64, stdout: str, stderr: str },
+}
+
+pub struct Answer {
+    text: str,
+    is_error: bool,
+}
+
+pub fn is_toolchain_tool(name: str) -> bool {
+    name == BLOOD_CHECK_TOOL || name == BLOOD_SHOW_TOOL || name == BLOOD_GUIDE_TOOL || name == BLOOD_TEST_TOOL
+}
+
+enum Operand {
+    Absent,
+    Value { text: str },
+    Bad { message: str },
+}
+
+/// Blank strings count as absent. A value starting with `-` would reach `blood` as a flag,
+/// such as `--db DIR`, so it is refused.
+fn operand(tool: str, args: std.json.Value, key: str) -> Operand {
+    match string_arg(args, key) {
+        .Absent => .Absent,
+        .WrongType => .Bad { message: "Invalid arguments for tool ${tool}: ${key} must be a string" },
+        .Text { value } => {
+            let text = value.trim()
+            if text.is_empty() {
+                .Absent
+            } else if text.starts_with("-") {
+                .Bad { message: "Invalid arguments for tool ${tool}: ${key} can't start with '-'" }
+            } else {
+                .Value { text }
+            }
+        },
+    }
+}
+
+pub fn plan(tool: str, args: std.json.Value) -> Plan {
+    if tool == BLOOD_CHECK_TOOL {
+        return .Run { args: ["--json", "check"] }
+    }
+    let key = if tool == BLOOD_SHOW_TOOL { "symbol" } else if tool == BLOOD_GUIDE_TOOL { "topic" } else { "filter" }
+    let value: Option<str> = match operand(tool, args, key) {
+        .Bad { message } => return .Reject { message },
+        .Absent => .None,
+        .Value { text } => .Some(text),
+    }
+    if tool == BLOOD_SHOW_TOOL {
+        let .Some(symbol) = value else {
+            return .Reject { message: "Invalid arguments for tool ${tool}: symbol is required" }
+        }
+        return .Run { args: ["show", "--sig", "--docs", symbol] }
+    }
+    if tool == BLOOD_GUIDE_TOOL {
+        return .Run { args: match value { .Some(topic) => ["guide", topic], .None => ["guide"] } }
+    }
+    .Run { args: match value { .Some(filter) => ["test", "-k", filter], .None => ["test"] } }
+}
+
+fn finished(label: str, out: std.sys.Output) -> Ran {
+    match out.status {
+        .Code { code } => .Exited { code: code.to_i64(), stdout: out.stdout.clone(), stderr: out.stderr.clone() },
+        .Signal { number } => .Failed { reason: "${label} was stopped by signal ${number}" },
+        .Unknown => .Failed { reason: "${label} ended with an unknown status" },
+    }
+}
+
+/// Runs the installed `blood` in `root` with an empty stdin. Its output is captured, so it
+/// never reaches this server's stdout, which carries MCP messages.
+pub fn run_blood(root: str, args: Vec<str>) -> Ran needs { std.sys.Process } {
+    let label = "blood ${std.text.join(args, " ")}"
+    let cmd = std.sys.command("blood")
+    cmd.args = args.clone()
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    cmd.timeout_ns = BLOOD_TIMEOUT_SECONDS * 1_000_000_000
+    std.sys.in_dir(mut cmd, root)
+    try { finished(label, std.sys.Process.run_status(cmd)?) } catch {
+        std.sys.IoError { kind, .. } => if kind == .TimedOut {
+            .Failed { reason: "${label} timed out after ${BLOOD_TIMEOUT_SECONDS} seconds" }
+        } else {
+            .Failed { reason: "could not run blood in ${root}: ${std.text.show(kind)}. Check that blood is on the server's PATH and that the root directory exists." }
+        },
+    }
+}
+
+fn output_text(code: i64, stdout: str, stderr: str) -> str {
+    let out = stdout.trim()
+    let err = stderr.trim()
+    if out.is_empty() && err.is_empty() {
+        return "blood exited with code ${code} and printed nothing"
+    }
+    if out.is_empty() {
+        return err
+    }
+    if err.is_empty() {
+        return out
+    }
+    "${out}\n${err}"
+}
+
+/// `blood --json check` prints `{ ok, diagnostics }`, or `{ ok: false, error, message }` when
+/// it can't check at all, such as outside a package. Compiler errors are a normal result.
+pub fn check_answer(ran: Ran) -> Answer {
+    match ran {
+        .Failed { reason } => Answer { text: reason.clone(), is_error: true },
+        .Exited { code, stdout, stderr } => check_json(code, stdout, stderr),
+    }
+}
+
+fn check_json(code: i64, stdout: str, stderr: str) -> Answer {
+    let parsed: Option<std.json.Value> = try { .Some(std.json.Value.parse(stdout)?) } catch {
+        std.json.Bad { .. } => .None,
+    }
+    let .Some(doc) = parsed else {
+        return Answer { text: "blood check printed no JSON: ${output_text(code, stdout, stderr)}", is_error: true }
+    }
+    let ok = (field(doc, "ok") ?? std.json.Value.Null).as_bool() ?? false
+    let list = field(doc, "diagnostics") ?? std.json.Value.Null
+    let diagnostics = Vec.new<str>()
+    for i in 0..list.len() {
+        diagnostics.push((list.at(i) ?? std.json.Value.Null).as_str() ?? "")
+    }
+    if !ok && diagnostics.is_empty() {
+        let message = (field(doc, "message") ?? std.json.Value.Null).as_str() ?? output_text(code, stdout, stderr)
+        return Answer { text: message, is_error: true }
+    }
+    let status = if ok { "blood check: ok" } else { "blood check: failed" }
+    if diagnostics.is_empty() {
+        return Answer { text: status, is_error: false }
+    }
+    let noun = if diagnostics.len() == 1 { "diagnostic" } else { "diagnostics" }
+    Answer { text: "${status}, ${diagnostics.len()} ${noun}\n\n${std.text.join(diagnostics, "\n\n")}", is_error: false }
+}
+
+/// `ok_codes` are the exit codes that mean `blood` did what was asked. `blood test` exits 1
+/// when a test fails, which is a result, not a tool error.
+pub fn text_answer(ran: Ran, ok_codes: Vec<i64>) -> Answer {
+    match ran {
+        .Failed { reason } => Answer { text: reason.clone(), is_error: true },
+        .Exited { code, stdout, stderr } => Answer { text: output_text(code, stdout, stderr), is_error: !ok_codes.contains(code) },
+    }
+}
+
+pub fn call_toolchain(tool: str, args: std.json.Value, root: str) -> Answer needs { std.sys.Process } {
+    let command = match plan(tool, args) {
+        .Reject { message } => return Answer { text: message, is_error: true },
+        .Run { args: argv } => argv,
+    }
+    let ran = run_blood(root, command)
+    if tool == BLOOD_CHECK_TOOL {
+        return check_answer(ran)
+    }
+    text_answer(ran, if tool == BLOOD_TEST_TOOL { [0, 1] } else { [0] })
+}
+
+// Tests. Outputs are captured from Blood 0.0.19.
+
+priv fn args_of(tool: str, json: str) -> Vec<str> fails { std.json.Bad } {
+    match plan(tool, std.json.Value.parse(json)?) {
+        .Run { args } => args,
+        .Reject { message } => [message],
+    }
+}
+
+test "toolchain: arguments become blood operands, never flags" {
+    assert args_of(BLOOD_CHECK_TOOL, "{\"ignored\":1}")? == ["--json", "check"]
+    assert args_of(BLOOD_SHOW_TOOL, "{\"symbol\":\" std.sys.spawn_io \"}")? == ["show", "--sig", "--docs", "std.sys.spawn_io"]
+    assert args_of(BLOOD_GUIDE_TOOL, "{}")? == ["guide"]
+    assert args_of(BLOOD_GUIDE_TOOL, "{\"topic\":\"traps\"}")? == ["guide", "traps"]
+    assert args_of(BLOOD_TEST_TOOL, "null")? == ["test"]
+    assert args_of(BLOOD_TEST_TOOL, "{\"filter\":\"\"}")? == ["test"]
+    assert args_of(BLOOD_TEST_TOOL, "{\"filter\":\"inc works\"}")? == ["test", "-k", "inc works"]
+    for case in [[BLOOD_SHOW_TOOL, "{}"], [BLOOD_SHOW_TOOL, "{\"symbol\":\"  \"}"], [BLOOD_SHOW_TOOL, "{\"symbol\":\"--db\"}"], [BLOOD_SHOW_TOOL, "{\"symbol\":5}"], [BLOOD_GUIDE_TOOL, "{\"topic\":\" -h\"}"], [BLOOD_TEST_TOOL, "{\"filter\":[\"a\"]}"]] {
+        let rejected = plan(case[0], std.json.Value.parse(case[1])?)
+        assert rejected is .Reject { message } && message.starts_with("Invalid arguments for tool ${case[0]}")
+    }
+}
+
+test "toolchain: blood check JSON becomes diagnostics, or a tool error when nothing was checked" {
+    let clean = check_answer(.Exited { code: 0, stdout: "{\"ok\":true,\"diagnostics\":[],\"defs\":4}", stderr: "" })
+    assert clean.text == "blood check: ok" && !clean.is_error
+    let broken = check_answer(.Exited { code: 1, stdout: "{\"ok\":false,\"diagnostics\":[\"[check] rejected type_mismatch\\n --> lib.blood:7:14\"]}", stderr: "" })
+    assert !broken.is_error
+    assert broken.text == "blood check: failed, 1 diagnostic\n\n[check] rejected type_mismatch\n --> lib.blood:7:14"
+    let outside = check_answer(.Exited { code: 2, stdout: "{\"ok\":false,\"error\":\"no_project\",\"message\":\"no Blood workspace or package found in /tmp\"}", stderr: "" })
+    assert outside.is_error && outside.text == "no Blood workspace or package found in /tmp"
+    let garbled = check_answer(.Exited { code: 0, stdout: "", stderr: "" })
+    assert garbled.is_error && garbled.text.contains("printed no JSON")
+    assert check_answer(.Failed { reason: "blood --json check timed out after 60 seconds" }).is_error
+}
+
+test "toolchain: failing tests are results; refusals and missing definitions are tool errors" {
+    let failing = text_answer(.Exited { code: 1, stdout: "", stderr: "probe.inc fails (depth 0, Direct) native\n  fail cases=1\nlisted=0 picked=2 executed=2 passed=1 failed=1\n" }, [0, 1])
+    assert !failing.is_error && failing.text.ends_with("failed=1")
+    let refused = text_answer(.Exited { code: 2, stdout: "", stderr: "refused zzz: no matching tests\n" }, [0, 1])
+    assert refused.is_error && refused.text == "refused zzz: no matching tests"
+    let missing = text_answer(.Exited { code: 2, stdout: "", stderr: "error: not found: definition `probe.nope`\n" }, [0])
+    assert missing.is_error && missing.text.starts_with("error: not found")
+    let both = text_answer(.Exited { code: 0, stdout: "pub fn inc(x: i64) -> i64\n", stderr: "note\n" }, [0])
+    assert !both.is_error && both.text == "pub fn inc(x: i64) -> i64\nnote"
+    assert text_answer(.Exited { code: 0, stdout: " \n", stderr: "" }, [0]).text == "blood exited with code 0 and printed nothing"
+}

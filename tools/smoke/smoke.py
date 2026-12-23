@@ -32,7 +32,7 @@ async def exercise(binary, mode, expected_version):
         check(c.server_info is not None and c.server_info.name == "blood-mcp", "serverInfo.name")
 
         tools = await c.list_tools()
-        check([t.name for t in tools.tools] == ["check_agents_md", "compare_agents_md"], "tools/list names both tools in order")
+        check([t.name for t in tools.tools] == ["check_agents_md", "compare_agents_md", "blood_check", "blood_show", "blood_guide", "blood_test"], "tools/list names every tool in order")
         tool = tools.tools[0]
         check(tool.annotations is not None and tool.annotations.read_only_hint is True, "readOnlyHint true")
         check(tool.input_schema.get("type") == "object", "inputSchema is an object schema")

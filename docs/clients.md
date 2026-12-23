@@ -4,6 +4,8 @@
 
 Use a trusted project for `BLOOD_MCP_ROOT`. The server rejects absolute paths and `..` escapes, but follows symlinks. Any readable UTF-8 file under the root can be scored. The root is a path filter, not a sandbox. Review requests before approving them in a client.
 
+The four `blood_*` tools [run the compiler](../README.md#work-with-the-blood-compiler) in that root. They read every source file there, and their output can quote it. `blood_check`, `blood_show` and `blood_test` need the root to be a Blood package; `blood_guide` works anywhere. They use the `blood` on the server's `PATH`, and desktop apps often start servers with a short one. If a call says it could not run blood, add `PATH` to `env` with the directory holding `blood` first, for example `"PATH": "/Users/you/.blood/bin:/usr/bin:/bin"`.
+
 ## Goose
 
 Run `goose configure`. Select **Add Extension**, then **Command-Line Extension**. Name it `blood-mcp`. Enter the absolute path to the executable as the command, with no arguments. When prompted for environment variables, set `BLOOD_MCP_ROOT` to the absolute path of the project you want to review.
@@ -58,7 +60,7 @@ Create `.vscode/mcp.json` in the workspace (or add to the user `mcp.json` throug
 
 ## Copilot CLI
 
-For the Copilot CLI, merge this entry into `~/.copilot/mcp-config.json` (or `$COPILOT_HOME/mcp-config.json` if set). Replace both absolute paths. Keep personal paths out of shared repository configuration.
+For the Copilot CLI, merge this entry into `~/.copilot/mcp-config.json` (or `$COPILOT_HOME/mcp-config.json` if set). Replace both absolute paths. Keep personal paths out of shared repository configuration. Leave `blood_test` out of `tools` if the client shouldn't run the project's tests.
 
 ```json
 {
@@ -68,7 +70,7 @@ For the Copilot CLI, merge this entry into `~/.copilot/mcp-config.json` (or `$CO
       "command": "/absolute/path/to/blood-mcp/blood-mcp",
       "args": [],
       "env": { "BLOOD_MCP_ROOT": "/absolute/path/to/project" },
-      "tools": ["check_agents_md", "compare_agents_md"]
+      "tools": ["check_agents_md", "compare_agents_md", "blood_check", "blood_show", "blood_guide", "blood_test"]
     }
   }
 }
@@ -78,7 +80,7 @@ See [Copilot CLI setup](https://docs.github.com/en/copilot/how-tos/copilot-cli/c
 
 ## Verify the connection
 
-Start a fresh session and check that both tools appear. Try this prompt before reading any files:
+Start a fresh session and check that all six tools appear. Try this prompt before reading any files:
 
 > Call check_agents_md with the inline text "Run the tests." Show the result without editing anything.
 
@@ -88,16 +90,23 @@ Expect 20/100 and a finding about the missing code example. Then try:
 
 The checker returns findings, not the source file. For a comparison, supply both texts yourself or give the client separate permission to read the original. The server doesn't fetch a revision from Git.
 
+If the root is a Blood package, try the compiler tools:
+
+> Call blood_show with symbol std.sys.spawn_io, then call blood_check. Don't edit anything.
+
+Expect the function's signature and doc comment, then `blood check: ok` or the diagnostics for each error.
+
 ## Troubleshooting
 
 | Symptom | What to check |
 | --- | --- |
 | The binary appears to hang in a terminal | It waits for newline-delimited JSON on stdin. Run `blood run examples/demo/main.blood` from the checkout to exercise it. |
 | Inline checks work but a file can't be read | Set `BLOOD_MCP_ROOT` explicitly, restart the server and pass a relative path. Check permissions and UTF-8 encoding. |
-| `isError: true` | The tool refused or couldn't read the path, or an argument was missing or of the wrong type. Read the text in `result.content`; it says which argument to fix. |
+| `isError: true` | The tool refused or couldn't read the path, an argument was missing or of the wrong type, or `blood` couldn't run or refused the request. Read the text in `result.content`; it says what to fix. |
+| `could not run blood in ...` | The server didn't find `blood` on its `PATH`, or the root doesn't exist. Add `PATH` to the client's `env` and restart the server. |
 | JSON-RPC `-32602` | Check the tool name, and that `arguments` is an object. Under the 2026-07-28 revision, also that `_meta` carries `io.modelcontextprotocol/protocolVersion` and `io.modelcontextprotocol/clientCapabilities`. |
 | JSON-RPC `-32022` | The per-request protocol version is not `2026-07-28`; `error.data.supported` lists what the server speaks. Clients on earlier revisions use `initialize` instead. |
-| Only one tool appears | Rebuild the executable, confirm the configured path and reconnect the client to refresh discovery. |
+| A tool is missing | Rebuild the executable, confirm the configured path and reconnect the client to refresh discovery. |
 
 ## Protocol details
 

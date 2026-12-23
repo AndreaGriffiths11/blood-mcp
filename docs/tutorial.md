@@ -40,8 +40,8 @@ blood run examples/demo/main.blood
 The demo is a small [Model Context Protocol](https://modelcontextprotocol.io/) client, also written in Blood. It starts the binary with `std.sys.spawn_io` and talks to it over pipes. You can follow the exchange in [the client](../examples/demo/main.blood):
 
 1. `initialize` negotiates a protocol version. The client sends `notifications/initialized` and expects no reply.
-2. `tools/list` asks what the server offers. Look for `check_agents_md` and `compare_agents_md`. Each tool describes its inputs with a JSON schema.
-3. `tools/call` runs one of those tools. The first call sends a path relative to the repository root. The next two send Markdown strings, so you can try edits without touching a file.
+2. `tools/list` asks what the server offers. Look for `check_agents_md` and `compare_agents_md`. Each tool describes its inputs with a JSON schema. The four `blood_*` tools follow them.
+3. `tools/call` runs one of those tools. The first call sends a path relative to the repository root. The next two send Markdown strings, so you can try edits without touching a file. The last two run the installed compiler through the server: `blood_show` prints the signature of `resolve_in_root` and `blood_check` type-checks this repository.
 
 The server reads one JSON-RPC message per line on stdin and writes responses to stdout. The client prints the text it finds in `result.content[0].text`. No model chooses the calls or interprets the results.
 
@@ -71,11 +71,11 @@ Keep the original line. The command is the detail a contributor needs.
 }
 ```
 
-Expect `20/100 -> 20/100` and only `unchanged:` findings. Both snippets include a test command. The checker has no idea which working directory the project expects. You can settle that question by reading the build steps in [the workflow](../.github/workflows/test.yml). They run from the repository root.
+Expect `20/100 -> 20/100` and only `unchanged:` findings. Both snippets include a test command. The checker has no idea which working directory the project expects. You can settle that question by reading the build steps in [the workflow](../.github/workflows/_build-and-test.yml). They run from the repository root.
 
 ## Apply it to your repository
 
-Pick a change you make often. Find the `AGENTS.md` closest to the files you edit. Check it with `check_agents_md`, then compare the current text with a proposed revision. For a monorepo, check package instructions separately. The server reads only what you give it.
+Pick a change you make often. Find the `AGENTS.md` closest to the files you edit. Check it with `check_agents_md`, then compare the current text with a proposed revision. For a monorepo, check package instructions separately. The AGENTS.md tools read only what you give them.
 
 Ask a teammate to follow the revised instructions from a clean checkout. Record the first detail they had to guess. That's a better reason to edit the file than gaining another 15 points.
 

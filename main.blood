@@ -3,9 +3,9 @@ namespace blood_mcp
 pub const SERVER_NAME: str = "blood-mcp"
 pub const SERVER_TITLE: str = "Blood MCP"
 pub const SERVER_VERSION: str = "0.3.0"
-pub const SERVER_DESCRIPTION: str = "Scores an AGENTS.md file out of 100 and lists what an agent would miss."
+pub const SERVER_DESCRIPTION: str = "Runs the installed Blood compiler's check, show, guide and test commands for agents, and scores AGENTS.md files."
 pub const SERVER_WEBSITE: str = "https://github.com/AndreaGriffiths11/blood-mcp"
-pub const INSTRUCTIONS: str = "Use check_agents_md to score an AGENTS.md. Pass the file contents as `text`, or a `path` relative to the server's root directory. A score of 100 means every section an agent needs is present; it does not mean the content is correct."
+pub const INSTRUCTIONS: str = "For Blood code under the server's root directory, use blood_show and blood_guide before writing code, blood_check after each edit, and blood_test to run tests. Use check_agents_md to score an AGENTS.md. Pass the file contents as `text`, or a `path` relative to the server's root directory. A score of 100 means every section an agent needs is present; it does not mean the content is correct."
 
 /// The current MCP revision (stateless, per-request `_meta`). Requests that carry
 /// `io.modelcontextprotocol/protocolVersion` are served under this era.
@@ -276,14 +276,34 @@ fn read_only() -> ToolAnnotations {
     }
 }
 
-fn tool(name: str, title: str, description: str, move properties: Map<str, Property>, move required: Vec<str>, move output_schema: Option<OutputSchema>) -> Tool {
+/// `blood check` and `blood show` write the compiler's `.blood/` cache under the root.
+fn writes_cache() -> ToolAnnotations {
+    ToolAnnotations {
+        read_only_hint: false,
+        destructive_hint: false,
+        idempotent_hint: true,
+        open_world_hint: false,
+    }
+}
+
+/// Tests are project code, so they can do anything the server's user can.
+fn runs_code() -> ToolAnnotations {
+    ToolAnnotations {
+        read_only_hint: false,
+        destructive_hint: true,
+        idempotent_hint: false,
+        open_world_hint: true,
+    }
+}
+
+fn tool(name: str, title: str, description: str, move properties: Map<str, Property>, move required: Vec<str>, move output_schema: Option<OutputSchema>, annotations: ToolAnnotations) -> Tool {
     Tool {
         name: name.clone(),
         title: title.clone(),
         description: description.clone(),
         input_schema: InputSchema { kind: "object", properties, required, additional_properties: false },
         output_schema,
-        annotations: read_only(),
+        annotations,
     }
 }
 
@@ -308,9 +328,19 @@ fn tools() -> Vec<Tool> {
     let revisions = Map.new<str, Property>()
     revisions.insert("before", Property { kind: "string", description: "Original Markdown text. Use an empty string for a new file." })
     revisions.insert("after", Property { kind: "string", description: "Proposed Markdown text. Use an empty string for a deletion." })
+    let show = Map.new<str, Property>()
+    show.insert("symbol", Property { kind: "string", description: "Fully qualified definition, such as std.sys.spawn_io or a name from this project." })
+    let guide = Map.new<str, Property>()
+    guide.insert("topic", Property { kind: "string", description: "Guide topic, such as std, ownership or traps. Omit for the overview. Use list to see every topic." })
+    let tests = Map.new<str, Property>()
+    tests.insert("filter", Property { kind: "string", description: "Run only tests whose name contains this text. Omit to run every test." })
     [
-        tool(TOOL_NAME, "Check AGENTS.md", "Score AGENTS.md coverage out of 100 and suggest fixes. Supply text or path. Commands are never executed.", move check, [], .Some(report_schema())),
-        tool(COMPARE_TOOL, "Compare AGENTS.md revisions", "Compare two inline AGENTS.md revisions. Report both scores and new, resolved and unchanged findings, even when scores match.", move revisions, ["before", "after"], .None),
+        tool(TOOL_NAME, "Check AGENTS.md", "Score AGENTS.md coverage out of 100 and suggest fixes. Supply text or path. Commands are never executed.", move check, [], .Some(report_schema()), read_only()),
+        tool(COMPARE_TOOL, "Compare AGENTS.md revisions", "Compare two inline AGENTS.md revisions. Report both scores and new, resolved and unchanged findings, even when scores match.", move revisions, ["before", "after"], .None, read_only()),
+        tool(BLOOD_CHECK_TOOL, "Check Blood project", "Type-check the Blood project at the server root with the installed compiler. Returns ok, or each diagnostic with its file, line and source excerpt. Writes the compiler's .blood/ cache.", Map.new<str, Property>(), [], .None, writes_cache()),
+        tool(BLOOD_SHOW_TOOL, "Show Blood definition", "Show the exact signature and doc comment of a Blood definition from the installed compiler. Use it before calling an API you haven't seen. Writes the .blood/ cache.", move show, ["symbol"], .None, writes_cache()),
+        tool(BLOOD_GUIDE_TOOL, "Read Blood guide", "Read a topic from the language guide that ships with the installed Blood compiler, so syntax and std advice match that version.", move guide, [], .None, read_only()),
+        tool(BLOOD_TEST_TOOL, "Run Blood tests", "Run the project's Blood tests and return pass and fail counts with failure details. Runs project code with the server's permissions.", move tests, [], .None, runs_code()),
     ]
 }
 
@@ -371,7 +401,7 @@ fn string_arg(args: std.json.Value, key: str) -> Arg {
 /// Arguments that fail the tool's `inputSchema` are tool execution errors (`isError: true`),
 /// so the model can read the message and retry. Requests that fail the `CallToolRequest`
 /// schema itself (no name, `arguments` not an object) are protocol errors (`-32602`).
-fn call_tool(id: std.json.Value, era: Era, params: Option<std.json.Value>, root: str) -> str needs { std.sys.Fs } {
+fn call_tool(id: std.json.Value, era: Era, params: Option<std.json.Value>, root: str) -> str needs { std.sys.Fs, std.sys.Process } {
     let .Some(p) = params else {
         return error_reply(id, INVALID_PARAMS, "Invalid params: params must be an object with a tool name")
     }
@@ -382,12 +412,16 @@ fn call_tool(id: std.json.Value, era: Era, params: Option<std.json.Value>, root:
     let .Some(name) = name_value.as_str() else {
         return error_reply(id, INVALID_PARAMS, "Invalid params: name must be a string")
     }
-    if name != TOOL_NAME && name != COMPARE_TOOL {
+    if name != TOOL_NAME && name != COMPARE_TOOL && !is_toolchain_tool(name) {
         return error_reply(id, INVALID_PARAMS, "Unknown tool: ${name}")
     }
     let args = field(p, "arguments") ?? std.json.Value.Null
     if !args.is_null() && !args.is_object() {
         return error_reply(id, INVALID_PARAMS, "Invalid params: arguments must be an object")
+    }
+    if is_toolchain_tool(name) {
+        let answer = call_toolchain(name, args, root)
+        return tool_result(id, era, answer.text, .None, answer.is_error)
     }
     if name == COMPARE_TOOL {
         let .Text { value: before } = string_arg(args, "before") else {
@@ -513,7 +547,7 @@ fn check_meta(params: Option<std.json.Value>) -> MetaCheck {
 
 /// Handles one newline-delimited JSON-RPC message. Returns the response to write, or `.None`
 /// for notifications and blank lines. Never traps on client input.
-pub fn handle(line: [u8], root: str) -> Option<str> needs { std.sys.Fs } {
+pub fn handle(line: [u8], root: str) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
     if is_blank(line) {
         return .None
     }
@@ -588,7 +622,7 @@ pub fn handle(line: [u8], root: str) -> Option<str> needs { std.sys.Fs } {
 /// Reads stdin as raw bytes, splits on `\n` at the byte level, and answers each complete line.
 /// A read boundary inside a multibyte character cannot lose data: bytes stay buffered until
 /// their line is complete.
-pub fn serve() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+pub fn serve() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
     let root = std.sys.Env.var_non_empty(ROOT_ENV) ?? "."
     let pending = std.bytes.Bytes.new()
     loop {
@@ -677,7 +711,7 @@ priv fn legacy(id: u64, method: str, params: str) -> str {
 priv const GOOD_TEXT: str = "# P\\n\\n## Setup\\n\\n```sh\\nmake\\n```\\n\\n## Test\\n\\nRun `make test`\\n\\n## Style\\n\\nlint, one commit per fix\\n"
 
 test "modern: server/discover returns versions, capabilities, identity, and cache hints" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
         let v = parse(handle(modern(1, "server/discover", ""), "."))?
         let r = v.get("result")?
         assert r.get("resultType")?.as_str() == .Some("complete")
@@ -694,7 +728,7 @@ test "modern: server/discover returns versions, capabilities, identity, and cach
 }
 
 test "modern: server/discover is served without clientInfo but not without required _meta fields" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
         let ok = parse(handle("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"server/discover\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}", "."))?
         assert ok.get("result")?.get("supportedVersions")?.is_array()
         for params in ["{}", "{\"_meta\":{}}", "{\"_meta\":{\"io.modelcontextprotocol/clientCapabilities\":{}}}", "{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\"}}", "{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":5,\"io.modelcontextprotocol/clientCapabilities\":{}}}", "{\"_meta\":\"x\"}"] {
@@ -708,7 +742,7 @@ test "modern: server/discover is served without clientInfo but not without requi
 }
 
 test "modern: an unsupported protocol version is -32022 with supported and requested" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
         let v = parse(handle("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/list\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"1900-01-01\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}", "."))?
         assert error_code(v) == UNSUPPORTED_PROTOCOL_VERSION
         assert v.get("id")?.as_u64() == .Some(7)
@@ -722,7 +756,7 @@ test "modern: an unsupported protocol version is -32022 with supported and reque
 }
 
 test "modern: tools/list carries resultType, cache hints, serverInfo, title, schemas, annotations" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
         let v = parse(handle(modern(2, "tools/list", ""), "."))?
         let r = v.get("result")?
         assert r.get("resultType")?.as_str() == .Some("complete")
@@ -752,7 +786,7 @@ test "modern: tools/list carries resultType, cache hints, serverInfo, title, sch
 }
 
 test "comparison accepts an empty baseline but requires two strings" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
         let prefix = "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"compare_agents_md\",\"arguments\":"
         let v = parse(handle("${prefix}{\"before\":\"\",\"after\":\"Run `blood test`.\"}}}", "."))?
         assert !is_tool_error(v)
@@ -768,7 +802,7 @@ test "comparison accepts an empty baseline but requires two strings" {
 }
 
 test "modern: tools/call returns resultType, structuredContent, and serverInfo" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
         let v = parse(handle(modern(3, "tools/call", "\"name\":\"check_agents_md\",\"arguments\":{\"text\":\"${GOOD_TEXT}\"}"), "."))?
         let r = v.get("result")?
         assert r.get("resultType")?.as_str() == .Some("complete")
@@ -781,7 +815,7 @@ test "modern: tools/call returns resultType, structuredContent, and serverInfo" 
 }
 
 test "modern: ping and initialize are not methods of the 2026-07-28 revision" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
         let ping = parse(handle(modern(4, "ping", ""), "."))?
         assert error_code(ping) == METHOD_NOT_FOUND
         assert ping.get("id")?.as_u64() == .Some(4)
@@ -795,13 +829,13 @@ test "modern: ping and initialize are not methods of the 2026-07-28 revision" {
 }
 
 test "modern: a notification carrying _meta still gets no reply" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
         assert handle("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":1,\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}", ".") is .None
     }
 }
 
 test "legacy: initialize echoes a supported version and falls back to the newest legacy one" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
         for version in legacy_protocols() {
             let v = parse(handle(legacy(1, "initialize", "{\"protocolVersion\":\"${version}\",\"capabilities\":{},\"clientInfo\":{\"name\":\"t\",\"version\":\"1\"}}"), "."))?
             let r = v.get("result")?
@@ -823,7 +857,7 @@ test "legacy: initialize echoes a supported version and falls back to the newest
 }
 
 test "legacy: tools/list and ping answer in the legacy shape" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
         let v = parse(handle(legacy(2, "tools/list", ""), "."))?
         let r = v.get("result")?
         assert r.get("tools")?.at(0)?.get("name")?.as_str() == .Some(TOOL_NAME)
@@ -840,7 +874,7 @@ test "legacy: tools/list and ping answer in the legacy shape" {
 }
 
 test "pagination: a cursor this server never issued is -32602" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
         for params in ["{\"cursor\":\"x\"}", "{\"cursor\":\"\"}", "{\"cursor\":5}"] {
             let v = parse(handle(legacy(9, "tools/list", params), "."))?
             assert error_code(v) == INVALID_PARAMS
@@ -851,7 +885,7 @@ test "pagination: a cursor this server never issued is -32602" {
 }
 
 test "tools/call scores inline text and a path under the root" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
         let inline = parse(handle(legacy(3, "tools/call", "{\"name\":\"check_agents_md\",\"arguments\":{\"text\":\"${GOOD_TEXT}\"}}"), "."))?
         assert !is_tool_error(inline)
         assert result_text(inline).contains("100/100")
@@ -866,7 +900,7 @@ test "tools/call scores inline text and a path under the root" {
 }
 
 test "M1: absolute paths and escapes above the root are refused as tool errors" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
         std.sys.Fs.make_dir_all("/etc")?
         std.sys.write_text("/etc/passwd", "root:x:0:0\n")?
         std.sys.Fs.make_dir_all("/proj")?
@@ -881,7 +915,7 @@ test "M1: absolute paths and escapes above the root are refused as tool errors" 
 }
 
 test "tools: arguments that fail inputSchema are tool errors the model can correct" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
         for args in ["{}", "{\"text\":\"\"}", "{\"text\":\"   \"}", "null", "{\"text\":5}", "{\"path\":[\"a\"]}"] {
             let v = parse(handle(legacy(6, "tools/call", "{\"name\":\"check_agents_md\",\"arguments\":${args}}"), "."))?
             assert v.get("id")?.as_u64() == .Some(6)
@@ -892,7 +926,7 @@ test "tools: arguments that fail inputSchema are tool errors the model can corre
 }
 
 test "tools: requests that fail the CallToolRequest schema are -32602 with the id echoed" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
         let no_params = parse(handle(legacy(70, "tools/call", ""), "."))?
         assert error_code(no_params) == INVALID_PARAMS
         assert no_params.get("id")?.as_u64() == .Some(70)
@@ -909,8 +943,37 @@ test "tools: requests that fail the CallToolRequest schema are -32602 with the i
     }
 }
 
+test "toolchain tools are listed with honest hints and refuse flag-like arguments before running blood" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let tools = parse(handle(legacy(2, "tools/list", ""), "."))?.get("result")?.get("tools")?
+        let names = Vec.new<str>()
+        for i in 0..tools.len() {
+            names.push(tools.at(i)?.get("name")?.as_str() ?? "")
+        }
+        assert names == [TOOL_NAME, COMPARE_TOOL, BLOOD_CHECK_TOOL, BLOOD_SHOW_TOOL, BLOOD_GUIDE_TOOL, BLOOD_TEST_TOOL]
+        let check = tools.at(2)?.get("annotations")?
+        assert check.get("readOnlyHint")?.as_bool() == .Some(false)
+        assert check.get("destructiveHint")?.as_bool() == .Some(false)
+        assert tools.at(3)?.get("inputSchema")?.get("required")?.at(0)?.as_str() == .Some("symbol")
+        assert tools.at(4)?.get("annotations")?.get("readOnlyHint")?.as_bool() == .Some(true)
+        let test_hints = tools.at(5)?.get("annotations")?
+        assert test_hints.get("destructiveHint")?.as_bool() == .Some(true)
+        assert test_hints.get("openWorldHint")?.as_bool() == .Some(true)
+        let flag = parse(handle(legacy(3, "tools/call", "{\"name\":\"blood_show\",\"arguments\":{\"symbol\":\"--db\"}}"), "."))?
+        assert is_tool_error(flag)
+        assert result_text(flag).starts_with("Invalid arguments for tool blood_show")
+        // `std.sys.Process.Test` answers every command with exit code 0 and no output.
+        let guide = parse(handle(modern(4, "tools/call", "\"name\":\"blood_guide\",\"arguments\":{}"), "."))?
+        assert !is_tool_error(guide)
+        assert guide.get("result")?.get("resultType")?.as_str() == .Some("complete")
+        let silent = parse(handle(legacy(5, "tools/call", "{\"name\":\"blood_check\"}"), "."))?
+        assert is_tool_error(silent)
+        assert result_text(silent).contains("printed no JSON")
+    }
+}
+
 test "M5: string ids and large integer ids are echoed verbatim" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
         let s = parse(handle("{\"jsonrpc\":\"2.0\",\"id\":\"abc\",\"method\":\"ping\"}", "."))?
         assert s.get("id")?.as_str() == .Some("abc")
         let big = handle("{\"jsonrpc\":\"2.0\",\"id\":18446744073709551616,\"method\":\"ping\"}", ".") ?? ""
@@ -921,7 +984,7 @@ test "M5: string ids and large integer ids are echoed verbatim" {
 }
 
 test "L1: notifications never get a reply, even for known methods" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
         assert handle("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}", ".") is .None
         assert handle("{\"jsonrpc\":\"2.0\",\"method\":\"ping\"}", ".") is .None
         assert handle("{\"jsonrpc\":\"2.0\",\"method\":\"tools/call\",\"params\":{\"name\":\"check_agents_md\",\"arguments\":{\"text\":\"x\"}}}", ".") is .None
@@ -930,7 +993,7 @@ test "L1: notifications never get a reply, even for known methods" {
 }
 
 test "H2/L2: parse errors are -32700 with a null id; invalid requests are -32600" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
         let bad = parse(handle("{not json", "."))?
         assert error_code(bad) == PARSE_ERROR
         assert bad.get("id")?.is_null()
@@ -952,7 +1015,7 @@ test "H2/L2: parse errors are -32700 with a null id; invalid requests are -32600
 }
 
 test "C1: non-ASCII in echoed strings is answered, not trapped" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
         let path = parse(handle(legacy(1, "tools/call", "{\"name\":\"check_agents_md\",\"arguments\":{\"path\":\"docs/résumé-😀.md\"}}"), "."))?
         assert is_tool_error(path)
         assert result_text(path).contains("résumé-😀")
@@ -965,7 +1028,7 @@ test "C1: non-ASCII in echoed strings is answered, not trapped" {
 }
 
 test "H3: control characters in echoed strings come back as valid JSON" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
         let raw = handle("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"a\\\"b\\\\c\\u0007\\b\\f\\n\\u0001\"}", ".") ?? ""
         for i in 0..raw.len() {
             assert raw.byte(i) >= 32
@@ -988,7 +1051,7 @@ priv fn count_lines(text: str) -> u64 {
 }
 
 test "H1: a multibyte character split across a 4096-byte read is not dropped" {
-    provide { std.sys.Stdio.Capture, std.sys.MemFs, std.sys.Env.Test } {
+    provide { std.sys.Stdio.Capture, std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test } {
         let prefix = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"check_agents_md\",\"arguments\":{\"text\":\""
         // Byte 4096 must land between the two bytes of an "é" (see probe4.py in the review).
         let line = if (4096 - prefix.len()) % 2 == 0 { " ${prefix}" } else { prefix.clone() }
@@ -1009,7 +1072,7 @@ test "H1: a multibyte character split across a 4096-byte read is not dropped" {
 }
 
 test "H1: an invalid UTF-8 line is a parse error and the next message still gets answered" {
-    provide { std.sys.Stdio.Capture, std.sys.MemFs, std.sys.Env.Test } {
+    provide { std.sys.Stdio.Capture, std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test } {
         std.sys.Stdio.Capture.feed(b"\xff\xfe{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n")
         std.sys.Stdio.Capture.feed_text("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}")
         serve()?
@@ -1025,7 +1088,7 @@ test "H1: an invalid UTF-8 line is a parse error and the next message still gets
 }
 
 test "the root comes from BLOOD_MCP_ROOT when set" {
-    provide { std.sys.Stdio.Capture, std.sys.MemFs, std.sys.Env.Test } {
+    provide { std.sys.Stdio.Capture, std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test } {
         std.sys.Fs.make_dir_all("/elsewhere")?
         std.sys.write_text("/elsewhere/AGENTS.md", "# only a title\n")?
         std.sys.Env.Test.set(ROOT_ENV, "/elsewhere")

@@ -31,6 +31,7 @@ Then update the row in [SPEC-CONFORMANCE.md](SPEC-CONFORMANCE.md) that your chan
 
 - For a scoring change, add a small test beside `analyze` in [check.blood](check.blood). Include a near miss: `test` should match, `latest` should not. Update the [rubric](README.md#how-scoring-works) if a rule changes.
 - For an MCP change, exercise `handle` in [main.blood](main.blood). Use `std.sys.MemFs` for file reads and captured stdio for framing. Check the client-visible response, including errors.
+- For a compiler tool change, test the planning and parsing functions in [toolchain.blood](toolchain.blood). `std.sys.Process.Test` runs nothing and answers every command with exit 0 and empty output, so also try the change against the real `blood` through the demo or a client.
 - For a tutorial change, keep the [example files](examples/) and [walkthrough](docs/tutorial.md) in sync. The demo checks the findings it teaches.
 
 In a pull request, show the input, the result before and after the change, and how you reproduced it. Keep examples small enough for someone else to run.

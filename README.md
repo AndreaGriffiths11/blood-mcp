@@ -1,6 +1,6 @@
 # blood-mcp
 
-Review an [AGENTS.md](https://agents.md/) file and compare proposed edits from any [MCP](https://modelcontextprotocol.io/) client that supports stdio. The server is written in [Blood](https://github.com/anomalyco/blood). It runs locally and never executes commands from the file.
+An [MCP](https://modelcontextprotocol.io/) server, written in [Blood](https://github.com/anomalyco/blood), for agents writing Blood. It gives any stdio client the installed compiler's diagnostics, signatures, language guide and test results, and it reviews the [AGENTS.md](https://agents.md/) that tells the agent how to work. It runs locally and never executes commands from an AGENTS.md file.
 
 ![blood-mcp: an MCP server written in Blood](docs/assets/banner-animated.gif)
 
@@ -33,9 +33,24 @@ blood build -o blood-mcp
 blood run examples/demo/main.blood
 ```
 
-The [demo client](examples/demo/main.blood) starts the server as a subprocess, discovers the tools, checks [the original file](examples/before.md) (40/100), compares it with [the revision](examples/after.md) (100/100), then removes the test command in memory. It exits with an error if the expected scores or findings change.
+The [demo client](examples/demo/main.blood) starts the server as a subprocess, discovers the tools, checks [the original file](examples/before.md) (40/100), compares it with [the revision](examples/after.md) (100/100), then removes the test command in memory. Finally it asks the compiler, through the server, for the signature of `resolve_in_root` and type-checks this repository. It exits with an error if the expected scores, findings or compiler output change.
 
 On Linux, Blood targets `x86-64-v3` by default. To build a binary for older x86-64 targets, use `BLOOD_CPU=generic blood build -o blood-mcp`.
+
+## Work with the Blood compiler
+
+Blood is new and changes between 0.x releases, so a model's training data is a poor guide to its syntax and std. These tools ask the `blood` on the server's `PATH` instead. Each one runs in the server root with a 60-second limit.
+
+| Tool | Arguments | Runs | Result |
+| --- | --- | --- | --- |
+| `blood_check` | none | `blood --json check` | `blood check: ok`, or each diagnostic with its file, line and source excerpt |
+| `blood_show` | `{"symbol":"std.sys.spawn_io"}` | `blood show --sig --docs SYMBOL` | Exact signature and doc comment |
+| `blood_guide` | `{"topic":"traps"}`, or none for the overview | `blood guide TOPIC` | A topic from the guide that ships with the compiler. `list` shows every topic |
+| `blood_test` | `{"filter":"resolve"}`, or none for every test | `blood test -k FILTER` | Pass and fail counts with failure details |
+
+A type error or a failing test is a normal result. `isError: true` means `blood` couldn't run, timed out or refused the request, such as an unknown symbol or a root with no `package.blood`. Arguments that start with `-` are refused, so they can't reach `blood` as flags.
+
+`blood_check` and `blood_show` write the compiler's `.blood/` cache in the root and are annotated as not read-only. `blood_test` runs the project's tests, which can do anything the server's user can, so it's annotated as destructive and open-world. Clients can use those hints to ask before a call. To turn it off, leave `blood_test` out of the tools your client enables.
 
 ## Review your own instructions
 
@@ -48,7 +63,7 @@ Both tools return text; `check_agents_md` also returns the same report as `struc
 
 Problems the model can fix come back as tool results with `isError: true` and a message starting `Invalid arguments for tool …` (a missing or wrongly typed argument, a refused or unreadable path). Requests that are malformed at the protocol level (an unknown tool, `arguments` that is not an object) are JSON-RPC `-32602` errors.
 
-**File access:** Set `BLOOD_MCP_ROOT` to a trusted project directory. The default is the server's working directory. `path` can select any readable UTF-8 file under that root. Absolute paths and `..` escapes are refused, but symlinks can lead outside the root. Use inline text for untrusted examples. See the [client guide](docs/clients.md) for configuration and error handling.
+**File access:** Set `BLOOD_MCP_ROOT` to a trusted project directory. The default is the server's working directory. `path` can select any readable UTF-8 file under that root. Absolute paths and `..` escapes are refused, but symlinks can lead outside the root. Use inline text for untrusted examples. The compiler tools read every source file in the root, and their output can quote it. See the [client guide](docs/clients.md) for configuration and error handling.
 
 ## How scoring works
 
@@ -79,7 +94,7 @@ Verification beyond `blood test`: the official [MCP conformance suite](https://g
 
 ## Contribute
 
-The [server](main.blood) handles JSON-RPC over stdio. Blood makes filesystem access explicit with `needs { std.sys.Fs }`. The scorer and comparison run without file access. Tests swap in an in-memory filesystem and captured stdio. The [demo client](examples/demo/main.blood) is a separate Blood package that drives the real binary through `std.sys.spawn_io`.
+The [server](main.blood) handles JSON-RPC over stdio. Blood makes side effects explicit: the server declares `needs { std.sys.Fs }` to read files and `needs { std.sys.Process }` to run the [compiler tools](toolchain.blood). The scorer and comparison run without either. Tests swap in an in-memory filesystem, a process layer that runs nothing, and captured stdio. The [demo client](examples/demo/main.blood) is a separate Blood package that drives the real binary through `std.sys.spawn_io`.
 
 Found a misleading result? Start with a small, anonymized Markdown example and the finding you expected. [Contributing](CONTRIBUTING.md) covers local checks and how to add a regression case.
 
