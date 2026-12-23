@@ -41,7 +41,7 @@ On Linux, Blood targets `x86-64-v3` by default. To build a binary for older x86-
 
 ## Work with the Blood compiler
 
-Blood is new and changes between 0.x releases, so a model's training data is a poor guide to its syntax and std. These tools ask the `blood` on the server's `PATH` instead. Each one runs in the server root with a 50-second limit, so clients that wait 60 seconds still get the timeout message.
+Blood is new and changes between 0.x releases, so a model's training data is a poor guide to its syntax and std. These tools ask the `blood` on the server's `PATH` instead. Each one runs in the server root with a 50-second limit, so clients that wait 60 seconds still get the timeout message. When that limit hits, the server stops `blood` and every process it started, including a test binary. A result longer than 65,536 bytes is cut on a character boundary and ends with a line saying how much was left out.
 
 | Tool | Arguments | Runs | Result |
 | --- | --- | --- | --- |
