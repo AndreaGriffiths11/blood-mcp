@@ -2,7 +2,7 @@
 
 [Build the server](../README.md#run-the-demo) once. From the checkout, `pwd` gives you the absolute path to the directory containing the `blood-mcp` binary. The executable and the project you review can live in different directories.
 
-Use a trusted project for `BLOOD_MCP_ROOT`. The server rejects absolute paths and `..` escapes, but follows symlinks. Any readable UTF-8 file under the root can be scored. The root is a path filter, not a sandbox. Review requests before approving them in a client.
+Use a trusted project for `BLOOD_MCP_ROOT`. The server rejects absolute paths and `..` escapes, but follows symlinks. For a nested path, `check_agents_md` also reads ancestor AGENTS.md files up to that root, skipping any ancestor symlink that resolves outside it. Any readable UTF-8 file under the root can be scored. The root is a path filter, not a sandbox. Review requests before approving them in a client.
 
 The four `blood_*` tools [run the compiler](../README.md#work-with-the-blood-compiler) in that root. They read every source file there, and their output can quote it. `blood_check`, `blood_show` and `blood_test` need the root to be a Blood package; `blood_guide` works anywhere. They use the `blood` on the server's `PATH`, and desktop apps often start servers with a short one. If a call says it could not run blood, add `PATH` to `env` with the directory holding `blood` first, for example `"PATH": "/Users/you/.blood/bin:/usr/bin:/bin"`.
 
