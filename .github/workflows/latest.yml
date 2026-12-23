@@ -1,0 +1,22 @@
+name: latest-blood
+
+# Early warning for the next Blood release: Blood is pre-alpha and breaks compatibility
+# between 0.x versions. This run is not a required check; a failure here means the pinned
+# version in ci.yml still works and the next upgrade needs attention.
+on:
+  schedule:
+    - cron: "17 6 * * 1" # Mondays 06:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: true
+
+jobs:
+  latest:
+    uses: ./.github/workflows/_build-and-test.yml
+    with:
+      blood-version: latest

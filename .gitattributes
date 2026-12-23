@@ -1,0 +1,6 @@
+* text=auto eol=lf
+
+# Test harnesses for the Blood server. Keep them out of GitHub's language bar.
+tools/ci/** -linguist-detectable
+tools/conformance/** -linguist-detectable
+tools/smoke/** -linguist-detectable

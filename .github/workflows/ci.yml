@@ -1,0 +1,24 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    uses: ./.github/workflows/_build-and-test.yml
+    with:
+      # Pinned toolchain: release v0.0.19 (commit 2d107f137191b2c89b36998034017627a48fbf34).
+      # Checksums are the release's SHA256SUMS.txt entries for each archive.
+      blood-version: "0.0.19"
+      linux-sha256: 1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8
+      macos-sha256: 7cbb55dae59d7224e2d1fb1c6a204a4d360105c258f7a8a0e463637ced922128

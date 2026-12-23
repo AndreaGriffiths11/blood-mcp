@@ -1,0 +1,87 @@
+name: build-and-test
+
+on:
+  workflow_call:
+    inputs:
+      blood-version:
+        description: Blood toolchain version (X.Y.Z or "latest")
+        required: true
+        type: string
+      linux-sha256:
+        description: SHA-256 of blood-<version>-linux-x86_64.tar.gz; empty skips the pin check
+        required: false
+        type: string
+        default: ""
+      macos-sha256:
+        description: SHA-256 of blood-<version>-macos-arm64.tar.gz; empty skips the pin check
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    name: ci (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: linux-x86_64
+            sha256: ${{ inputs.linux-sha256 }}
+          - os: macos-15
+            target: macos-arm64
+            sha256: ${{ inputs.macos-sha256 }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Blood ${{ inputs.blood-version }}
+        env:
+          BLOOD_VERSION: ${{ inputs.blood-version }}
+          BLOOD_SHA256: ${{ matrix.sha256 }}
+        run: tools/ci/install-blood.sh
+
+      - run: blood check
+      - run: blood lint
+      - run: blood test
+      - run: blood build -o blood-mcp
+      - name: Tutorial demo (Blood client)
+        run: |
+          (cd examples/demo && blood check && blood lint)
+          blood run examples/demo/main.blood
+      - name: Banner program (Blood)
+        run: (cd tools/banner && blood pkg fetch && blood check && blood lint)
+
+      - name: Build for baseline x86-64
+        if: runner.os == 'Linux'
+        run: BLOOD_CPU=generic blood build -o blood-mcp-generic && ./blood-mcp-generic </dev/null
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: runner.os == 'Linux'
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: tools/smoke/requirements.txt
+      - name: SDK smoke test (official Python MCP SDK, both protocol eras)
+        if: runner.os == 'Linux'
+        run: |
+          python -m pip install --quiet -r tools/smoke/requirements.txt
+          python tools/smoke/smoke.py ./blood-mcp
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: runner.os == 'Linux'
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: tools/conformance/package-lock.json
+      - name: MCP conformance suite (2026-07-28 and 2025-11-25)
+        if: runner.os == 'Linux'
+        run: |
+          npm ci --prefix tools/conformance --no-audit --no-fund
+          tools/conformance/run.sh ./blood-mcp

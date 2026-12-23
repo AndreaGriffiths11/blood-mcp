@@ -1,0 +1,435 @@
+namespace banner
+
+// Regenerates docs/assets/banner-animated.gif from the painted art and two OFL fonts in
+// assets/. Each frame is an SVG document (pulse rings, travelling dots, twinkles and the
+// text as glyph outlines) rendered by the `svg` package over the art. From the repository
+// root:
+//
+//     cd tools/banner && blood pkg fetch && blood run
+
+const ART: str = "assets/art.webp"
+const ANTON: str = "assets/Anton-Regular.ttf"
+const MONO: str = "assets/JetBrainsMono-Regular.ttf"
+const OUT: str = "../../docs/assets/banner-animated.gif"
+
+/// Frames are drawn at 1600x800 and scaled down, which smooths every edge once more.
+const W: u64 = 1600
+const H: u64 = 800
+const OUT_W: u32 = 1200
+const OUT_H: u32 = 600
+const FRAMES: u64 = 24
+/// GIF delays count hundredths of a second: 90 ms per frame.
+const DELAY_CS: u64 = 9
+/// 255 colours leave one palette slot for the transparent pixels that mark unchanged areas.
+const COLORS: u64 = 255
+
+const CREAM: str = "#fff3ec"
+const RED: str = "#dc1f3a"
+const LIGHT_RED: str = "#ff7878"
+const MUTED: str = "#afa5aa"
+const GOLD: str = "#ffe6a3"
+const DOT_OPACITY: f64 = 220.0 / 255.0
+
+fn abs(x: f64) -> f64 {
+    if x < 0.0 { 0.0 - x } else { x }
+}
+
+fn fract(x: f64) -> f64 {
+    x - std.f64.floor(x)
+}
+
+/// Pulse rings, travelling dots and twinkling nodes for time `t` in [0, 1).
+fn overlays(t: f64, mut doc: str) {
+    let turn = 2.0 * std.f64.PI * t
+    let pulse = 0.5 + 0.5 * std.f64.sin(turn)
+    for i in 0u64..3 {
+        let r = 300.0 + 36.0 * i.to_f64() + 14.0 * pulse
+        let opacity = (38 - 10 * i).to_f64() / 255.0
+        // A 3px stroke centred 1.5px inside the radius covers the same ring as an outline
+        // drawn inward from the edge.
+        doc.push("<ellipse cx=\"1215\" cy=\"430\" rx=\"${r - 1.5}\" ry=\"${1.15 * r - 1.5}\" fill=\"none\" stroke=\"${RED}\" stroke-width=\"3\" stroke-opacity=\"${opacity}\"/>")
+    }
+    for k in 0u64..3 {
+        for j in 0u64..5 {
+            let p = fract(t + j.to_f64() / 5.0 + 0.13 * k.to_f64())
+            let x = 430.0 + 760.0 * p
+            let y = 520.0 + 42.0 * std.f64.sin(9.0 * p + 1.4 * k.to_f64()) - 30.0 * p + 26.0 * k.to_f64()
+            let r = 3.0 + 3.0 * std.f64.sin(std.f64.PI * p)
+            doc.push("<circle cx=\"${x}\" cy=\"${y}\" r=\"${r}\" fill=\"${LIGHT_RED}\" fill-opacity=\"${DOT_OPACITY}\"/>")
+        }
+    }
+    let nodes: Vec<Vec<f64>> = [[1160.0, 360.0], [1125.0, 475.0], [1215.0, 505.0], [1290.0, 430.0], [1245.0, 560.0]]
+    for i in 0u64..nodes.len() {
+        let phase = i.to_f64()
+        let opacity = std.f64.floor(90.0 + 120.0 * abs(std.f64.sin(turn + 1.3 * phase))) / 255.0
+        let r = 5.0 + 3.0 * abs(std.f64.sin(turn + phase))
+        doc.push("<circle cx=\"${nodes[i][0]}\" cy=\"${nodes[i][1]}\" r=\"${r}\" fill=\"${GOLD}\" fill-opacity=\"${opacity}\"/>")
+    }
+}
+
+fn type_lines(anton: Font, mono: Font, frame: u64, mut doc: str) {
+    draw_text(mono, "model context protocol, in a new language", 84.0, 72.0, 27.0, LIGHT_RED, mut doc)
+    doc.push("<rect x=\"84\" y=\"121\" width=\"477\" height=\"3\" fill=\"${RED}\"/>")
+    draw_text(anton, "BLOOD", 80.0, 140.0, 220.0, CREAM, mut doc)
+    draw_text(anton, "MCP", 80.0, 360.0, 220.0, RED, mut doc)
+    draw_text(mono, "an MCP server written in Blood.", 86.0, 645.0, 37.0, CREAM, mut doc)
+    let cursor = if frame % 12 < 7 { "_" } else { " " }
+    draw_text(mono, "needs { std.sys.Fs }  ·  stdio${cursor}", 86.0, 700.0, 29.0, MUTED, mut doc)
+}
+
+/// Draws frame `frame` over the art and scales it to the output size.
+fn draw_frame(art: image.Image, anton: Font, mono: Font, frame: u64) -> image.Image fails { svg.Error, image.Error } {
+    let doc = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"${W}\" height=\"${H}\">"
+    overlays(frame.to_f64() / FRAMES.to_f64(), mut doc)
+    type_lines(anton, mono, frame, mut doc)
+    doc.push("</svg>")
+    let layer = svg.render(std.bytes.of_str(doc), W, H)?
+    let px = art.pixels.slice(0, art.pixels.len())
+    for i in 0u64..W * H {
+        let a = layer.pixels[4 * i + 3].to_u64()
+        if a == 0 {
+            continue
+        }
+        for c in 0u64..3 {
+            let over = layer.pixels[4 * i + c].to_u64() * a + px[4 * i + c].to_u64() * (255 - a)
+            px[4 * i + c] = ((over + 127) / 255).to_u8()
+        }
+    }
+    image.resample(image.Image { w: W.to_u32(), h: H.to_u32(), pixels: move px }, OUT_W, OUT_H, .Bicubic)?
+}
+
+// Median cut over a 15-bit histogram (5 bits per channel), shared by every frame so a
+// colour never changes between frames.
+
+fn bin_of(px: [u8], i: u64) -> u64 {
+    ((px[i].to_u64() >> 3) << 10) | ((px[i + 1].to_u64() >> 3) << 5) | (px[i + 2].to_u64() >> 3)
+}
+
+struct Histogram {
+    count: Vec<u64>,
+    sum: Vec<u64>,
+}
+
+fn histogram(frames: Vec<image.Image>) -> Histogram {
+    let count = Vec.new<u64>()
+    let sum = Vec.new<u64>()
+    for _ in 0u64..32768 {
+        count.push(0)
+    }
+    for _ in 0u64..3 * 32768 {
+        sum.push(0)
+    }
+    for f in 0u64..frames.len() {
+        let px = frames[f].pixels
+        for i in 0u64..px.len() / 4 {
+            let bin = bin_of(px, 4 * i)
+            count[bin] += 1
+            for c in 0u64..3 {
+                sum[3 * bin + c] += px[4 * i + c].to_u64()
+            }
+        }
+    }
+    Histogram { count, sum }
+}
+
+fn mean(h: Histogram, bin: u64, c: u64) -> u64 {
+    h.sum[3 * bin + c] / h.count[bin]
+}
+
+/// The channel with the widest spread in `bins`, and that spread.
+fn widest(h: Histogram, bins: Vec<u64>) -> Vec<u64> {
+    let best = [0u64, 0]
+    for c in 0u64..3 {
+        let lo: u64 = 255
+        let hi: u64 = 0
+        for b in bins {
+            let v = mean(h, b, c)
+            lo = std.num.min(lo, v)
+            hi = std.num.max(hi, v)
+        }
+        if hi - lo > best[1] {
+            best = [c, hi - lo]
+        }
+    }
+    best
+}
+
+fn population(h: Histogram, bins: Vec<u64>) -> u64 {
+    let n: u64 = 0
+    for b in bins {
+        n += h.count[b]
+    }
+    n
+}
+
+/// Splits the box with the most pixels times spread until there are `COLORS` boxes.
+fn median_cut(h: Histogram) -> Vec<Vec<u64>> {
+    let all = Vec.new<u64>()
+    for b in 0u64..32768 {
+        if h.count[b] > 0 {
+            all.push(b)
+        }
+    }
+    let boxes: Vec<Vec<u64>> = [move all]
+    while boxes.len() < COLORS {
+        let pick = boxes.len()
+        let score: u64 = 0
+        for i in 0u64..boxes.len() {
+            if boxes[i].len() < 2 {
+                continue
+            }
+            let s = population(h, boxes[i]) * widest(h, boxes[i])[1]
+            if s > score {
+                score = s
+                pick = i
+            }
+        }
+        if pick == boxes.len() {
+            break
+        }
+        let channel = widest(h, boxes[pick])[0]
+        // Sort by the channel's mean, carried in the high bits next to the bin number.
+        let keyed = Vec.new<u64>()
+        for b in boxes[pick] {
+            keyed.push((mean(h, b, channel) << 16) | b)
+        }
+        keyed.sort()
+        let half = population(h, boxes[pick]) / 2
+        let low = Vec.new<u64>()
+        let high = Vec.new<u64>()
+        let seen: u64 = 0
+        for k in keyed {
+            let b = k & 65535
+            if seen < half || low.is_empty() {
+                low.push(b)
+            } else {
+                high.push(b)
+            }
+            seen += h.count[b]
+        }
+        if high.is_empty() {
+            high.push(low.pop() ?? 0)
+        }
+        boxes[pick] = move low
+        boxes.push(move high)
+    }
+    boxes
+}
+
+/// Maps each frame's pixels to the nearest palette colour.
+fn quantize(mut frames: Vec<image.Image>) {
+    let h = histogram(frames)
+    let boxes = median_cut(h)
+    let palette = Vec.new<u64>()
+    for bins in boxes {
+        let n = population(h, bins)
+        for c in 0u64..3 {
+            let total: u64 = 0
+            for b in bins {
+                total += h.sum[3 * b + c]
+            }
+            palette.push((total + n / 2) / n)
+        }
+    }
+    let colors = palette.len() / 3
+    let nearest = Vec.new<u64>()
+    for b in 0u64..32768 {
+        let best: u64 = 0
+        if h.count[b] > 0 {
+            let best_d: u64 = 1 << 62
+            for p in 0u64..colors {
+                let d: u64 = 0
+                for c in 0u64..3 {
+                    let m = mean(h, b, c)
+                    let v = palette[3 * p + c]
+                    let e = if m > v { m - v } else { v - m }
+                    d += e * e
+                }
+                if d < best_d {
+                    best_d = d
+                    best = p
+                }
+            }
+        }
+        nearest.push(best)
+    }
+    for f in 0u64..frames.len() {
+        for i in 0u64..frames[f].pixels.len() / 4 {
+            let p = nearest[bin_of(frames[f].pixels, 4 * i)]
+            for c in 0u64..3 {
+                frames[f].pixels[4 * i + c] = palette[3 * p + c].to_u8()
+            }
+        }
+    }
+}
+
+// GIF container. `image.gif_encode` writes one frame with its own colour table. Each frame
+// is re-wrapped with that table as a local table, a delay, and a position, and the file gets
+// a loop extension. After the first frame, only the rectangle that changed is stored, with
+// unchanged pixels left transparent so the previous frame shows through.
+
+fn push_u16(mut out: Vec<u8>, v: u64) {
+    out.push((v & 255).to_u8())
+    out.push((v >> 8).to_u8())
+}
+
+fn skip_blocks(d: [u8], at: u64) -> u64 {
+    let p = at
+    while d[p] != 0 {
+        p += d[p].to_u64() + 1
+    }
+    p + 1
+}
+
+fn same_rgb(a: [u8], b: [u8], i: u64) -> bool {
+    a[i] == b[i] && a[i + 1] == b[i + 1] && a[i + 2] == b[i + 2]
+}
+
+struct Patch {
+    left: u64,
+    top: u64,
+    frame: image.Image,
+}
+
+/// The part of `next` that differs from `prev`, with unchanged pixels transparent.
+fn patch(prev: image.Image, next: image.Image) -> Patch {
+    let w = next.w.to_u64()
+    let h = next.h.to_u64()
+    let x0 = w
+    let y0 = h
+    let x1: u64 = 0
+    let y1: u64 = 0
+    for y in 0u64..h {
+        for x in 0u64..w {
+            if !same_rgb(prev.pixels, next.pixels, 4 * (y * w + x)) {
+                x0 = std.num.min(x0, x)
+                y0 = std.num.min(y0, y)
+                x1 = std.num.max(x1, x + 1)
+                y1 = std.num.max(y1, y + 1)
+            }
+        }
+    }
+    if x1 == 0 {
+        x0 = 0
+        y0 = 0
+        x1 = 1
+        y1 = 1
+    }
+    let px = Vec.new<u8>()
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let i = 4 * (y * w + x)
+            if same_rgb(prev.pixels, next.pixels, i) {
+                for _ in 0u64..4 {
+                    px.push(0)
+                }
+            } else {
+                for c in 0u64..4 {
+                    px.push(next.pixels[i + c])
+                }
+            }
+        }
+    }
+    Patch { left: x0, top: y0, frame: image.Image { w: (x1 - x0).to_u32(), h: (y1 - y0).to_u32(), pixels: move px } }
+}
+
+/// Appends one single-frame GIF89a as a timed frame at (`left`, `top`) with a local colour
+/// table, keeping its transparent index if it has one.
+fn append_frame(mut out: Vec<u8>, single: [u8], left: u64, top: u64) {
+    let flags = single[10].to_u64()
+    let table = 3 * (1 << ((flags & 7) + 1))
+    let p = 13 + table
+    let transparent: u64 = 0
+    let index: u8 = 0
+    while single[p] == 0x21 {
+        if single[p + 1] == 0xF9 {
+            transparent = single[p + 3].to_u64() & 1
+            index = single[p + 6]
+        }
+        p = skip_blocks(single, p + 2)
+    }
+    // Graphic control: keep the previous frame, wait DELAY_CS hundredths of a second.
+    for b in [0x21u8, 0xF9, 4] {
+        out.push(b)
+    }
+    out.push((4 | transparent).to_u8())
+    push_u16(mut out, DELAY_CS)
+    out.push(index)
+    out.push(0)
+    out.push(0x2C)
+    push_u16(mut out, left)
+    push_u16(mut out, top)
+    for i in p + 5..p + 9 {
+        out.push(single[i])
+    }
+    out.push((0x80 | (flags & 7)).to_u8())
+    for i in 13..13 + table {
+        out.push(single[i])
+    }
+    let end = skip_blocks(single, p + 11)
+    for i in p + 10..end {
+        out.push(single[i])
+    }
+}
+
+fn animate(frames: Vec<image.Image>) -> Vec<u8> fails { image.Error } {
+    let out = Vec.new<u8>()
+    for b in std.bytes.of_str("GIF89a") {
+        out.push(b)
+    }
+    push_u16(mut out, OUT_W.to_u64())
+    push_u16(mut out, OUT_H.to_u64())
+    out.push(0x70)
+    out.push(0)
+    out.push(0)
+    // NETSCAPE2.0 application extension: loop forever.
+    out.push(0x21)
+    out.push(0xFF)
+    out.push(11)
+    for b in std.bytes.of_str("NETSCAPE2.0") {
+        out.push(b)
+    }
+    for b in [3u8, 1, 0, 0, 0] {
+        out.push(b)
+    }
+    append_frame(mut out, image.gif_encode(frames[0])?, 0, 0)
+    for f in 1u64..frames.len() {
+        let changed = patch(frames[f - 1], frames[f])
+        append_frame(mut out, image.gif_encode(changed.frame)?, changed.left, changed.top)
+    }
+    out.push(0x3B)
+    out
+}
+
+/// The art is stored at the frame size; any other size is scaled to fit first.
+fn to_frame_size(move art: image.Image) -> image.Image fails { image.Error } {
+    if art.w.to_u64() == W && art.h.to_u64() == H {
+        return art
+    }
+    image.resample(art, W.to_u32(), H.to_u32(), .Bicubic)?
+}
+
+fn read_font(path: str) -> Font needs { std.sys.Fs } fails { std.sys.IoError, BadFont } {
+    load_font(std.sys.Fs.read(path)?)?
+}
+
+fn run() needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, BadFont, svg.Error, image.Error } {
+    let art = to_frame_size(image.decode(std.sys.Fs.read(ART)?, image.Caps.default())?)?
+    let anton = read_font(ANTON)?
+    let mono = read_font(MONO)?
+    let frames = Vec.new<image.Image>()
+    for f in 0u64..FRAMES {
+        frames.push(draw_frame(art, anton, mono, f)?)
+    }
+    quantize(mut frames)
+    let gif = animate(frames)?
+    let kb = gif.len() / 1024
+    std.sys.Fs.write(OUT, gif)?
+    std.sys.Stdio.write_out("wrote ${OUT}: ${FRAMES} frames, ${OUT_W}x${OUT_H}, ${kb} KB\n")?
+}
+
+pub fn main() needs { std.sys.Host } fails { std.sys.IoError, BadFont, svg.Error, image.Error } {
+    provide { std.sys.Host } {
+        run()?
+    }
+}

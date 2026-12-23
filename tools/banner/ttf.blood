@@ -1,0 +1,312 @@
+namespace banner
+
+/// A TrueType font with `glyf` outlines, read just far enough to draw text.
+pub struct Font {
+    data: Vec<u8>,
+    units_per_em: u64,
+    ascender: i64,
+    num_h_metrics: u64,
+    loca_long: bool,
+    cmap: u64,
+    loca: u64,
+    glyf: u64,
+    hmtx: u64,
+}
+
+pub struct BadFont {
+    message: str,
+}
+
+@derive(Copy)
+struct Point {
+    x: i64,
+    y: i64,
+    on: bool,
+}
+
+fn u16_at(d: [u8], at: u64) -> u64 {
+    (d[at].to_u64() << 8) | d[at + 1].to_u64()
+}
+
+fn i16_at(d: [u8], at: u64) -> i64 {
+    let v = u16_at(d, at).to_i64()
+    if v >= 32768 { v - 65536 } else { v }
+}
+
+fn i8_at(d: [u8], at: u64) -> i64 {
+    let v = d[at].to_i64()
+    if v >= 128 { v - 256 } else { v }
+}
+
+fn u32_at(d: [u8], at: u64) -> u64 {
+    (u16_at(d, at) << 16) | u16_at(d, at + 2)
+}
+
+fn f2dot14(d: [u8], at: u64) -> f64 {
+    i16_at(d, at).to_f64() / 16384.0
+}
+
+fn table(d: [u8], tag: str) -> u64 fails { BadFont } {
+    let count = u16_at(d, 4)
+    for i in 0..count {
+        let record = 12 + 16 * i
+        let same = true
+        for k in 0..4 {
+            if d[record + k] != tag.byte(k) {
+                same = false
+            }
+        }
+        if same {
+            return u32_at(d, record + 8)
+        }
+    }
+    fail BadFont { message: "missing ${tag} table" }
+}
+
+fn bmp_cmap(d: [u8], cmap: u64) -> u64 fails { BadFont } {
+    let count = u16_at(d, cmap + 2)
+    for i in 0..count {
+        let record = cmap + 4 + 8 * i
+        let platform = u16_at(d, record)
+        let encoding = u16_at(d, record + 2)
+        let sub = cmap + u32_at(d, record + 4)
+        if u16_at(d, sub) == 4 && (platform == 0 || (platform == 3 && encoding == 1)) {
+            return sub
+        }
+    }
+    fail BadFont { message: "no format 4 Unicode cmap" }
+}
+
+pub fn load_font(move data: Vec<u8>) -> Font fails { BadFont } {
+    let head = table(data, "head")?
+    let hhea = table(data, "hhea")?
+    let cmap = bmp_cmap(data, table(data, "cmap")?)?
+    let loca = table(data, "loca")?
+    let glyf = table(data, "glyf")?
+    let hmtx = table(data, "hmtx")?
+    let units_per_em = u16_at(data, head + 18)
+    let loca_long = i16_at(data, head + 50) == 1
+    let ascender = i16_at(data, hhea + 4)
+    let num_h_metrics = u16_at(data, hhea + 34)
+    Font { data: move data, units_per_em, ascender, num_h_metrics, loca_long, cmap, loca, glyf, hmtx }
+}
+
+pub fn glyph_index(f: Font, code: u32) -> u64 {
+    let c = code.to_u64()
+    let segments = u16_at(f.data, f.cmap + 6) / 2
+    let ends = f.cmap + 14
+    let starts = ends + 2 * segments + 2
+    let deltas = starts + 2 * segments
+    let ranges = deltas + 2 * segments
+    for s in 0..segments {
+        if c > u16_at(f.data, ends + 2 * s) {
+            continue
+        }
+        let start = u16_at(f.data, starts + 2 * s)
+        if c < start {
+            return 0
+        }
+        let delta = u16_at(f.data, deltas + 2 * s)
+        let range_at = ranges + 2 * s
+        let range = u16_at(f.data, range_at)
+        if range == 0 {
+            return (c + delta) % 65536
+        }
+        let g = u16_at(f.data, range_at + range + 2 * (c - start))
+        return if g == 0 { 0 } else { (g + delta) % 65536 }
+    }
+    0
+}
+
+pub fn advance(f: Font, gid: u64) -> u64 {
+    let i = if gid < f.num_h_metrics { gid } else { f.num_h_metrics - 1 }
+    u16_at(f.data, f.hmtx + 4 * i)
+}
+
+fn loca_at(f: Font, i: u64) -> u64 {
+    if f.loca_long { u32_at(f.data, f.loca + 4 * i) } else { 2 * u16_at(f.data, f.loca + 2 * i) }
+}
+
+fn mid(a: Point, b: Point) -> Point {
+    Point { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, on: true }
+}
+
+/// TrueType contours are quadratic B-splines: two off-curve points in a row imply an
+/// on-curve point halfway between them.
+fn write_contour(pts: Vec<Point>, mut out: str) {
+    let n = pts.len()
+    if n == 0 {
+        return
+    }
+    let first = pts[0]
+    let last = pts[n - 1]
+    let start = if first.on { first } else if last.on { last } else { mid(last, first) }
+    let from: u64 = if first.on { 1 } else { 0 }
+    let to: u64 = if !first.on && last.on { n - 1 } else { n }
+    out.push("M${start.x} ${start.y}")
+    let control: Option<Point> = .None
+    for i in from..to {
+        let p = pts[i]
+        if p.on {
+            if control is .Some(c) {
+                out.push("Q${c.x} ${c.y} ${p.x} ${p.y}")
+            } else {
+                out.push("L${p.x} ${p.y}")
+            }
+            control = .None
+        } else {
+            if control is .Some(c) {
+                let m = mid(c, p)
+                out.push("Q${c.x} ${c.y} ${m.x} ${m.y}")
+            }
+            control = .Some(p)
+        }
+    }
+    if control is .Some(c) {
+        out.push("Q${c.x} ${c.y} ${start.x} ${start.y}")
+    }
+    out.push("Z")
+}
+
+/// Coordinates are doubled so implied midpoints stay integers.
+fn simple_path(d: [u8], at: u64, contours: u64, mut out: str) {
+    let ends = Vec.new<u64>()
+    for i in 0..contours {
+        ends.push(u16_at(d, at + 10 + 2 * i))
+    }
+    let count = ends[contours - 1] + 1
+    let p = at + 10 + 2 * contours
+    p = p + 2 + u16_at(d, p)
+    let flags = Vec.new<u64>()
+    while flags.len() < count {
+        let flag = d[p].to_u64()
+        p += 1
+        flags.push(flag)
+        if (flag & 8) != 0 {
+            let repeat = d[p].to_u64()
+            p += 1
+            for _ in 0..repeat {
+                flags.push(flag)
+            }
+        }
+    }
+    let xs = Vec.new<i64>()
+    let x: i64 = 0
+    for i in 0..count {
+        let flag = flags[i]
+        if (flag & 2) != 0 {
+            let b = d[p].to_i64()
+            p += 1
+            x += if (flag & 16) != 0 { b } else { 0 - b }
+        } else if (flag & 16) == 0 {
+            x += i16_at(d, p)
+            p += 2
+        }
+        xs.push(x)
+    }
+    let ys = Vec.new<i64>()
+    let y: i64 = 0
+    for i in 0..count {
+        let flag = flags[i]
+        if (flag & 4) != 0 {
+            let b = d[p].to_i64()
+            p += 1
+            y += if (flag & 32) != 0 { b } else { 0 - b }
+        } else if (flag & 32) == 0 {
+            y += i16_at(d, p)
+            p += 2
+        }
+        ys.push(y)
+    }
+    let first: u64 = 0
+    for c in 0..contours {
+        let pts = Vec.new<Point>()
+        for i in first..ends[c] + 1 {
+            pts.push(Point { x: 2 * xs[i], y: 2 * ys[i], on: (flags[i] & 1) != 0 })
+        }
+        write_contour(pts, mut out)
+        first = ends[c] + 1
+    }
+}
+
+fn composite(f: Font, at: u64, mut out: str, depth: u64) {
+    let p = at + 10
+    loop {
+        let flags = u16_at(f.data, p)
+        let gid = u16_at(f.data, p + 2)
+        p += 4
+        let dx: i64 = 0
+        let dy: i64 = 0
+        if (flags & 1) != 0 {
+            dx = i16_at(f.data, p)
+            dy = i16_at(f.data, p + 2)
+            p += 4
+        } else {
+            dx = i8_at(f.data, p)
+            dy = i8_at(f.data, p + 1)
+            p += 2
+        }
+        let a = 1.0
+        let b = 0.0
+        let c = 0.0
+        let e = 1.0
+        if (flags & 8) != 0 {
+            a = f2dot14(f.data, p)
+            e = a
+            p += 2
+        } else if (flags & 64) != 0 {
+            a = f2dot14(f.data, p)
+            e = f2dot14(f.data, p + 2)
+            p += 4
+        } else if (flags & 128) != 0 {
+            a = f2dot14(f.data, p)
+            b = f2dot14(f.data, p + 2)
+            c = f2dot14(f.data, p + 4)
+            e = f2dot14(f.data, p + 6)
+            p += 8
+        }
+        // Offsets are x/y values (flag 2); point-matched anchors don't occur in these fonts.
+        out.push("<g transform=\"matrix(${a} ${b} ${c} ${e} ${2 * dx} ${2 * dy})\">")
+        outline(f, gid, mut out, depth + 1)
+        out.push("</g>")
+        if (flags & 32) == 0 {
+            break
+        }
+    }
+}
+
+fn outline(f: Font, gid: u64, mut out: str, depth: u64) {
+    let start = loca_at(f, gid)
+    let end = loca_at(f, gid + 1)
+    if start == end || depth > 8 {
+        return
+    }
+    let at = f.glyf + start
+    let contours = i16_at(f.data, at)
+    if contours >= 0 {
+        out.push("<path d=\"")
+        simple_path(f.data, at, contours.to_u64(), mut out)
+        out.push("\"/>")
+    } else {
+        composite(f, at, mut out, depth)
+    }
+}
+
+/// Appends `text` as SVG paths. `top` is the top of the ascender, like Pillow's default
+/// `la` anchor: the baseline sits `ceil(ascender)` pixels below it. Advances stay fractional,
+/// as in Pillow's raqm layout, which drew the original banner. GPOS kerning is not applied.
+pub fn draw_text(f: Font, text: str, x: f64, top: f64, size: f64, fill: str, mut doc: str) {
+    let scale = size / f.units_per_em.to_f64()
+    let baseline = top + std.f64.ceil(f.ascender.to_f64() * scale)
+    let half = scale / 2.0
+    let pen = x
+    doc.push("<g fill=\"${fill}\">")
+    for c in text.chars() {
+        let gid = glyph_index(f, c)
+        doc.push("<g transform=\"translate(${pen} ${baseline}) scale(${half} ${0.0 - half})\">")
+        outline(f, gid, mut doc, 0)
+        doc.push("</g>")
+        pen += advance(f, gid).to_f64() * scale
+    }
+    doc.push("</g>")
+}

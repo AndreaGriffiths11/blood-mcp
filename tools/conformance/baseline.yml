@@ -1,0 +1,20 @@
+# Known, explained non-passes for the official MCP conformance suite
+# (@modelcontextprotocol/conformance). Every entry is a check the suite cannot exercise
+# against this server, not a conformance gap. Per-check entries keep every other check in
+# the scenario enforced; a fix that makes an entry pass fails CI until it is removed.
+server:
+  # The suite drives these through diagnostic tools (test_missing_capability,
+  # test_streaming_elicitation, test_logging_tool) that only its reference server exposes.
+  # blood-mcp has no tool that needs a client capability, streams, or logs, so the
+  # requirements hold vacuously; the suite reports them as "Not testable".
+  - server-stateless:sep-2575-server-rejects-undeclared-capability
+  - server-stateless:sep-2575-missing-capability-http-400
+  - server-stateless:sep-2575-http-server-no-independent-requests-on-stream
+  - server-stateless:sep-2575-server-no-log-without-loglevel
+  # Caching hints are only required on endpoints a server implements. blood-mcp declares
+  # only the tools capability, so prompts/list, resources/list and resources/templates/list
+  # are -32601. This scenario still enforces four checks: tools/list caching hints and
+  # wire-schema-valid. It does not call server/discover (that is server-stateless).
+  - caching:sep-2549-prompts-list-caching-hints
+  - caching:sep-2549-resources-list-caching-hints
+  - caching:sep-2549-resources-templates-list-caching-hints

@@ -1,0 +1,318 @@
+namespace blood_mcp
+
+@derive(std.Json)
+pub struct Report {
+    score: u64,
+    lines: u64,
+    headings: u64,
+    findings: Vec<str>,
+}
+
+fn lower(text: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b >= 'A' && b <= 'Z' {
+            out.push_byte(b + 32)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+fn is_word_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+/// True when `word` occurs in `text` as a whole word: not inside `latest` for `test`,
+/// nor inside `committee` for `commit`.
+pub fn has_word(text: str, word: str) -> bool {
+    let n = text.len()
+    let m = word.len()
+    if m == 0 || m > n {
+        return false
+    }
+    loop (from: u64 = 0) {
+        let hit: Option<u64> = try { .Some(text.find_from(word, from)?) } catch { std.NotFound {} => .None }
+        if hit is .Some(at) {
+            let starts = at == 0 || !is_word_byte(text.byte(at - 1))
+            let ends = at + m == n || !is_word_byte(text.byte(at + m))
+            if starts && ends {
+                break true
+            } else {
+                continue(at + 1)
+            }
+        } else {
+            break false
+        }
+    }
+}
+
+fn has_any(text: str, words: Vec<str>) -> bool {
+    for w in words {
+        if has_word(text, w) {
+            return true
+        }
+    }
+    false
+}
+
+fn mentions_tests(text: str) -> bool {
+    has_any(text, ["test", "tests", "testing", "pytest", "unittest"])
+}
+
+fn has_inline_test(line: str) -> bool {
+    let parts = line.split("`")
+    for i in 1..parts.len() {
+        if i % 2 == 1 && i + 1 < parts.len() && mentions_tests(parts[i]) {
+            return true
+        }
+    }
+    false
+}
+
+fn prefix_length(line: str, marker: u8) -> u64 {
+    let n: u64 = 0
+    while n < line.len() && line.byte(n) == marker {
+        n = n + 1
+    }
+    n
+}
+
+@derive(Copy)
+struct Markdown {
+    headings: u64 = 0,
+    has_block: bool = false,
+    test_example: bool = false,
+    unclosed: bool = false,
+}
+
+fn scan_markdown(lines: Vec<str>) -> Markdown {
+    let md = Markdown {}
+    let marker: u8 = 0
+    let width: u64 = 0
+    let has_body = false
+    let block_test = false
+    for raw in lines {
+        let line = raw.trim()
+        if width > 0 {
+            if line.len() >= width && prefix_length(line, marker) == line.len() {
+                md.has_block = md.has_block || has_body
+                md.test_example = md.test_example || block_test
+                width = 0
+            } else if !line.is_empty() {
+                has_body = true
+                if !line.starts_with("#") && mentions_tests(line) {
+                    block_test = true
+                }
+            }
+            continue
+        }
+        if line.starts_with("```") || line.starts_with("~~~") {
+            marker = line.byte(0)
+            width = prefix_length(line, marker)
+            has_body = false
+            block_test = false
+            continue
+        }
+        let n = prefix_length(line, '#')
+        if n >= 1 && n <= 6 && n < line.len() && (line.byte(n) == ' ' || line.byte(n) == '\t') {
+            md.headings = md.headings + 1
+        }
+        if !md.test_example && line.contains("`") {
+            md.test_example = has_inline_test(line)
+        }
+    }
+    md.unclosed = width > 0
+    md
+}
+
+pub fn analyze(text: str) -> Report {
+    let low = lower(text)
+    let lines = low.lines()
+    let md = scan_markdown(lines)
+    let findings = Vec.new<str>()
+    let score: u64 = 0
+    let empty = text.trim().is_empty()
+    if empty {
+        findings.push("empty file: start with the commands you use to build and test")
+    }
+
+    if has_any(low, ["setup", "set up", "install", "installation", "installing", "getting started", "build", "building"]) {
+        score = score + 20
+    } else {
+        findings.push("setup (20): give the install or build command and its prerequisites")
+    }
+
+    if mentions_tests(low) {
+        score = score + 20
+        if !md.test_example {
+            findings.push("tests mentioned without a code example: show the exact test command in backticks or a fenced block")
+        }
+    } else {
+        findings.push("tests (20): show how to run the relevant tests and where to run them")
+    }
+
+    if md.has_block {
+        score = score + 15
+    } else {
+        findings.push("code block (15): put a runnable example between matching fences")
+    }
+    if md.unclosed {
+        findings.push("unclosed code block: add the matching closing fence")
+    }
+
+    if has_any(low, ["style", "styles", "convention", "conventions", "lint", "linter", "linting", "format", "formatted", "formatter", "formatting"]) {
+        score = score + 15
+    } else {
+        findings.push("style (15): name the formatter, lint command or a project convention")
+    }
+
+    if has_any(low, ["pull request", "pull requests", "commit", "commits", "committing", "branch", "branches", "pr", "prs"]) {
+        score = score + 15
+    } else {
+        findings.push("review (15): describe what to include in a commit or pull request")
+    }
+
+    if md.headings >= 3 {
+        score = score + 15
+    } else {
+        findings.push("headings (15): use at least three Markdown headings to separate tasks")
+    }
+
+    if lines.len() > 300 {
+        findings.push("over 300 lines: long files get skimmed, cut or split")
+    }
+
+    Report { score, lines: if empty { 0 } else { lines.len() }, headings: md.headings, findings }
+}
+
+pub fn compare(before: Report, after: Report) -> str {
+    let out = "AGENTS.md: ${before.score}/100 -> ${after.score}/100\n"
+    for f in after.findings {
+        if !before.findings.contains(f) {
+            out.push("  new: ${f}\n")
+        }
+    }
+    for f in before.findings {
+        if !after.findings.contains(f) {
+            out.push("  resolved: ${f}\n")
+        }
+    }
+    for f in after.findings {
+        if before.findings.contains(f) {
+            out.push("  unchanged: ${f}\n")
+        }
+    }
+    if before.findings.is_empty() && after.findings.is_empty() {
+        out.push("  no findings in either revision\n")
+    }
+    out
+}
+
+pub fn render(path: str, r: Report) -> str {
+    let line_unit = if r.lines == 1 { "line" } else { "lines" }
+    let heading_unit = if r.headings == 1 { "heading" } else { "headings" }
+    let out = "${path}: ${r.score}/100 (${r.lines} ${line_unit}, ${r.headings} ${heading_unit})\n"
+    if r.findings.is_empty() {
+        out.push("  no findings\n")
+    }
+    for f in r.findings {
+        out.push("  - ${f}\n")
+    }
+    out
+}
+
+test "a complete file scores 100" {
+    let text = "# Project\n\n## Setup\n\n```sh\nnpm install\nnpm run build\n```\n\n## Tests\n\nRun `npm test` before committing.\n\n## Style\n\nLint with the repo config. Open a pull request per change.\n"
+    let r = analyze(text)
+    assert r.score == 100
+    assert r.findings.is_empty()
+}
+
+test "an empty file scores 0" {
+    let r = analyze("")
+    assert r.score == 0
+}
+
+test "keywords match whole words only" {
+    assert has_word("run the tests", "tests")
+    assert has_word("test", "test")
+    assert has_word("a test.", "test")
+    assert !has_word("the latest protest", "test")
+    assert !has_word("a committee", "commit")
+    assert !has_word("my_test_helper", "test")
+    assert !has_word("", "test")
+}
+
+test "look-alike words do not score" {
+    let text = "# A\n# B\n# C\nThe latest protest about information on a committee's lifestyle, then rebuild. ```\n"
+    let r = analyze(text)
+    assert r.score == 15
+    assert r.findings.len() == 5
+}
+
+test "comments in fenced code and hashtags are not headings" {
+    let r = analyze("# Real\n#tag\n~~~sh\n# A\n# B\nblood test\n~~~\n")
+    assert r.headings == 1
+    assert r.score == 35
+    assert !render("file", r).contains("without a code example")
+    assert analyze("```\n\n```").score == 0
+    assert analyze("```sh\nmake\n").score == 0
+    assert analyze("````sh\nmake\n```").score == 0
+    assert analyze("```sh\nmake\n~~~~").score == 0
+    assert analyze("~~~sh\nmake\n~~~~").score == 15
+}
+
+test "an edit can lose a test example without losing points" {
+    let before = analyze("Run `blood test`.")
+    let after = analyze("Run the tests.")
+    assert before.score == after.score
+    assert compare(before, after).contains("new: tests mentioned without a code example")
+    assert compare(after, before).contains("resolved: tests mentioned without a code example")
+    assert compare(after, before).contains("unchanged: setup")
+    assert compare(before, analyze("")).contains("new: tests (20)")
+}
+
+test "score is the sum of the sections present" (seed: u64, mut random: std.Tape) {
+    let sections: Vec<(str, u64)> = [
+        ("## Setup\n\nnpm install\n\n", 20),
+        ("## Tests\n\nrun `blood test`\n\n", 20),
+        ("```sh\nmake\n```\n\n", 15),
+        ("## Style\n\nlint first\n\n", 15),
+        ("one commit per fix\n\n", 15),
+    ]
+    let text = "# Intro\n\nsome words about the project, with noise: latest protest subcommittee lifestyles rebuild\n\n"
+    let expected: u64 = 0
+    let headings: u64 = 1
+    let missing: u64 = 0
+    for (body, weight) in sections {
+        if random.pick(2) == 1 {
+            text.push(body)
+            expected = expected + weight
+            if body.starts_with("#") {
+                headings = headings + 1
+            }
+        } else {
+            missing = missing + 1
+        }
+    }
+    if headings >= 3 {
+        expected = expected + 15
+    } else {
+        missing = missing + 1
+    }
+    let r = analyze(text)
+    assert r.score == expected
+    assert r.findings.len() == missing
+    assert r.headings == headings
+}
+
+test "reads AGENTS.md through a swapped file system" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("AGENTS.md", "# P\n\n## Setup\n\n```sh\nmake\n```\n\n## Test\n\nmake test\n\n## Style\n\nlint everything, one commit per fix\n")?
+        let text = std.sys.Fs.read_text("AGENTS.md")?
+        assert analyze(text).score == 100
+    }
+}
