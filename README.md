@@ -1,5 +1,7 @@
 # blood-mcp
 
+![CI](https://github.com/AndreaGriffiths11/blood-mcp/actions/workflows/ci.yml/badge.svg)
+
 An [MCP](https://modelcontextprotocol.io/) server, written in [Blood](https://github.com/anomalyco/blood), for agents writing Blood. It gives any stdio client the installed compiler's diagnostics, signatures, language guide and test results, and it reviews the [AGENTS.md](https://agents.md/) that tells the agent how to work. It runs locally and never executes commands from an AGENTS.md file.
 
 ![blood-mcp: an MCP server written in Blood](docs/assets/banner-animated.gif)
