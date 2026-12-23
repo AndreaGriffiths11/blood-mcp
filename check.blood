@@ -1,5 +1,6 @@
 namespace blood_mcp
 
+@derive(std.Json)
 pub struct Report {
     score: u64,
     lines: u64,

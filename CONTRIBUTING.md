@@ -18,6 +18,17 @@ blood run examples/demo/main.blood
 
 The demo client is its own package in [examples/demo](examples/demo/), so the root `blood check` skips it. `blood run` type-checks it before running. To lint it, run `blood check && blood lint` inside that directory.
 
+For a protocol change, also run the official clients and the conformance suite against the rebuilt binary (Node 22 and Python 3.12 or newer):
+
+```sh
+npm ci --prefix tools/conformance
+tools/conformance/run.sh ./blood-mcp          # @modelcontextprotocol/conformance, both protocol eras
+pip install -r tools/smoke/requirements.txt
+python tools/smoke/smoke.py ./blood-mcp       # official Python MCP SDK, both eras
+```
+
+Then update the row in [SPEC-CONFORMANCE.md](SPEC-CONFORMANCE.md) that your change touches. If a conformance check legitimately cannot run against this server, add it to [tools/conformance/baseline.yml](tools/conformance/baseline.yml) with the reason; a baselined check that starts passing fails CI until the entry is removed.
+
 - For a scoring change, add a small test beside `analyze` in [check.blood](check.blood). Include a near miss: `test` should match, `latest` should not. Update the [rubric](README.md#how-scoring-works) if a rule changes.
 - For an MCP change, exercise `handle` in [main.blood](main.blood). Use `std.sys.MemFs` for file reads and captured stdio for framing. Check the client-visible response, including errors.
 - For a tutorial change, keep the [example files](examples/) and [walkthrough](docs/tutorial.md) in sync. The demo checks the findings it teaches.

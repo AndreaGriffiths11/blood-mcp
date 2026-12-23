@@ -1,25 +1,51 @@
 namespace blood_mcp
 
 pub const SERVER_NAME: str = "blood-mcp"
-pub const SERVER_VERSION: str = "0.2.0"
-/// The version we answer with when the client asks for one we don't speak.
-pub const LATEST_PROTOCOL: str = "2025-06-18"
+pub const SERVER_TITLE: str = "Blood MCP"
+pub const SERVER_VERSION: str = "0.3.0"
+pub const SERVER_DESCRIPTION: str = "Scores an AGENTS.md file out of 100 and lists what an agent would miss."
+pub const SERVER_WEBSITE: str = "https://github.com/AndreaGriffiths11/blood-mcp"
+pub const INSTRUCTIONS: str = "Use check_agents_md to score an AGENTS.md. Pass the file contents as `text`, or a `path` relative to the server's root directory. A score of 100 means every section an agent needs is present; it does not mean the content is correct."
+
+/// The current MCP revision (stateless, per-request `_meta`). Requests that carry
+/// `io.modelcontextprotocol/protocolVersion` are served under this era.
+pub const MODERN_PROTOCOL: str = "2026-07-28"
+/// Legacy revisions served through the `initialize` handshake. Newest first; the first entry
+/// is what an `initialize` for an unsupported version gets.
+pub const LATEST_LEGACY_PROTOCOL: str = "2025-11-25"
 /// Environment variable that overrides the directory `path` arguments are confined to.
 pub const ROOT_ENV: str = "BLOOD_MCP_ROOT"
 pub const TOOL_NAME: str = "check_agents_md"
 pub const COMPARE_TOOL: str = "compare_agents_md"
+/// The tool list never changes while the process runs, so clients may cache it for a day.
+pub const LIST_TTL_MS: u64 = 86400000
 
 pub const PARSE_ERROR: i64 = -32700
 pub const INVALID_REQUEST: i64 = -32600
 pub const METHOD_NOT_FOUND: i64 = -32601
 pub const INVALID_PARAMS: i64 = -32602
+pub const UNSUPPORTED_PROTOCOL_VERSION: i64 = -32022
+
+pub const META_PROTOCOL_VERSION: str = "io.modelcontextprotocol/protocolVersion"
+pub const META_CLIENT_CAPABILITIES: str = "io.modelcontextprotocol/clientCapabilities"
 
 // Wire types. Every byte on stdout comes from `std.json.encode` of one of these.
+// Fields that only exist in the modern revision are `Option` + `omit_empty`, so a legacy
+// client sees exactly the shape its revision defines.
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct VersionErrorData {
+    supported: Vec<str>,
+    requested: str,
+}
 
 @derive(std.Json)
 pub struct ErrorBody {
     code: i64,
     message: str,
+    @std.Json(omit_empty: true)
+    data: Option<VersionErrorData>,
 }
 
 @derive(std.Json)
@@ -40,9 +66,19 @@ pub struct Reply<T> {
 pub struct Empty {}
 
 @derive(std.Json)
+@std.Json(rename_all: "camelCase")
 pub struct ServerInfo {
     name: str,
+    title: str,
     version: str,
+    description: str,
+    website_url: str,
+}
+
+@derive(std.Json)
+pub struct ResultMeta {
+    @std.Json(rename: "io.modelcontextprotocol/serverInfo")
+    server_info: ServerInfo,
 }
 
 @derive(std.Json, Copy)
@@ -56,6 +92,20 @@ pub struct InitializeResult {
     protocol_version: str,
     capabilities: Capabilities,
     server_info: ServerInfo,
+    instructions: str,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct DiscoverResult {
+    result_type: str,
+    supported_versions: Vec<str>,
+    capabilities: Capabilities,
+    instructions: str,
+    ttl_ms: u64,
+    cache_scope: str,
+    @std.Json(rename: "_meta")
+    meta: ResultMeta,
 }
 
 @derive(std.Json)
@@ -66,10 +116,36 @@ pub struct Property {
 }
 
 @derive(std.Json)
+@std.Json(rename_all: "camelCase")
 pub struct InputSchema {
     @std.Json(rename: "type")
     kind: str,
     properties: Map<str, Property>,
+    required: Vec<str>,
+    additional_properties: bool,
+}
+
+@derive(std.Json)
+pub struct ArrayProperty {
+    @std.Json(rename: "type")
+    kind: str,
+    items: Property,
+    description: str,
+}
+
+@derive(std.Json)
+pub struct OutputProperties {
+    score: Property,
+    lines: Property,
+    headings: Property,
+    findings: ArrayProperty,
+}
+
+@derive(std.Json)
+pub struct OutputSchema {
+    @std.Json(rename: "type")
+    kind: str,
+    properties: OutputProperties,
     required: Vec<str>,
 }
 
@@ -86,14 +162,26 @@ pub struct ToolAnnotations {
 @std.Json(rename_all: "camelCase")
 pub struct Tool {
     name: str,
+    title: str,
     description: str,
     input_schema: InputSchema,
+    @std.Json(omit_empty: true)
+    output_schema: Option<OutputSchema>,
     annotations: ToolAnnotations,
 }
 
 @derive(std.Json)
+@std.Json(rename_all: "camelCase")
 pub struct ListToolsResult {
+    @std.Json(omit_empty: true)
+    result_type: Option<str>,
     tools: Vec<Tool>,
+    @std.Json(omit_empty: true)
+    ttl_ms: Option<u64>,
+    @std.Json(omit_empty: true)
+    cache_scope: Option<str>,
+    @std.Json(rename: "_meta", omit_empty: true)
+    meta: Option<ResultMeta>,
 }
 
 @derive(std.Json)
@@ -106,8 +194,47 @@ pub struct Content {
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
 pub struct CallToolResult {
+    @std.Json(omit_empty: true)
+    result_type: Option<str>,
     content: Vec<Content>,
+    @std.Json(omit_empty: true)
+    structured_content: Option<Report>,
     is_error: bool,
+    @std.Json(rename: "_meta", omit_empty: true)
+    meta: Option<ResultMeta>,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct EmptyResult {
+    @std.Json(omit_empty: true)
+    result_type: Option<str>,
+    @std.Json(rename: "_meta", omit_empty: true)
+    meta: Option<ResultMeta>,
+}
+
+@derive(Copy, Eq)
+pub enum Era {
+    Modern,
+    Legacy,
+}
+
+fn server_info() -> ServerInfo {
+    ServerInfo {
+        name: SERVER_NAME,
+        title: SERVER_TITLE,
+        version: SERVER_VERSION,
+        description: SERVER_DESCRIPTION,
+        website_url: SERVER_WEBSITE,
+    }
+}
+
+fn result_meta(era: Era) -> Option<ResultMeta> {
+    if era == .Modern { .Some(ResultMeta { server_info: server_info() }) } else { .None }
+}
+
+fn result_type(era: Era) -> Option<str> {
+    if era == .Modern { .Some("complete") } else { .None }
 }
 
 fn reply<T: std.Json>(id: std.json.Value, move result: T) -> str {
@@ -115,42 +242,80 @@ fn reply<T: std.Json>(id: std.json.Value, move result: T) -> str {
 }
 
 fn error_reply(id: std.json.Value, code: i64, message: str) -> str {
-    std.json.encode(ErrorReply { jsonrpc: "2.0", id: id.clone(), error: ErrorBody { code, message: message.clone() } })
+    std.json.encode(ErrorReply { jsonrpc: "2.0", id: id.clone(), error: ErrorBody { code, message: message.clone(), data: .None } })
 }
 
-fn tool_result(id: std.json.Value, text: str, is_error: bool) -> str {
-    reply(id, move CallToolResult { content: [Content { kind: "text", text: text.clone() }], is_error })
-}
-
-fn tool(name: str, description: str, move properties: Map<str, Property>, move required: Vec<str>) -> Tool {
-    Tool {
-        name: name.clone(),
-        description: description.clone(),
-        input_schema: InputSchema { kind: "object", properties, required },
-        annotations: ToolAnnotations {
-            read_only_hint: true,
-            destructive_hint: false,
-            idempotent_hint: true,
-            open_world_hint: false,
+fn unsupported_version_reply(id: std.json.Value, requested: str) -> str {
+    std.json.encode(ErrorReply {
+        jsonrpc: "2.0",
+        id: id.clone(),
+        error: ErrorBody {
+            code: UNSUPPORTED_PROTOCOL_VERSION,
+            message: "Unsupported protocol version",
+            data: .Some(VersionErrorData { supported: [MODERN_PROTOCOL], requested: requested.clone() }),
         },
+    })
+}
+
+fn tool_result(id: std.json.Value, era: Era, text: str, report: Option<Report>, is_error: bool) -> str {
+    reply(id, move CallToolResult {
+        result_type: result_type(era),
+        content: [Content { kind: "text", text: text.clone() }],
+        structured_content: report.clone(),
+        is_error,
+        meta: result_meta(era),
+    })
+}
+
+fn read_only() -> ToolAnnotations {
+    ToolAnnotations {
+        read_only_hint: true,
+        destructive_hint: false,
+        idempotent_hint: true,
+        open_world_hint: false,
     }
 }
 
+fn tool(name: str, title: str, description: str, move properties: Map<str, Property>, move required: Vec<str>, move output_schema: Option<OutputSchema>) -> Tool {
+    Tool {
+        name: name.clone(),
+        title: title.clone(),
+        description: description.clone(),
+        input_schema: InputSchema { kind: "object", properties, required, additional_properties: false },
+        output_schema,
+        annotations: read_only(),
+    }
+}
+
+fn report_schema() -> OutputSchema {
+    OutputSchema {
+        kind: "object",
+        properties: OutputProperties {
+            score: Property { kind: "integer", description: "Score out of 100" },
+            lines: Property { kind: "integer", description: "Number of lines in the file" },
+            headings: Property { kind: "integer", description: "Number of Markdown headings outside fenced code" },
+            findings: ArrayProperty { kind: "array", items: Property { kind: "string", description: "One suggested fix" }, description: "Suggested fixes, highest weight first" },
+        },
+        required: ["score", "lines", "headings", "findings"],
+    }
+}
+
+/// The tool list is fixed for the life of the process and always in this order.
 fn tools() -> Vec<Tool> {
     let check = Map.new<str, Property>()
-    check.insert("path", Property { kind: "string", description: "File relative to BLOOD_MCP_ROOT or the server's working directory." })
+    check.insert("path", Property { kind: "string", description: "File relative to BLOOD_MCP_ROOT or the server's working directory. Absolute paths and paths that escape the root are refused." })
     check.insert("text", Property { kind: "string", description: "Inline AGENTS.md contents. Non-blank text takes precedence over path." })
     let revisions = Map.new<str, Property>()
     revisions.insert("before", Property { kind: "string", description: "Original Markdown text. Use an empty string for a new file." })
     revisions.insert("after", Property { kind: "string", description: "Proposed Markdown text. Use an empty string for a deletion." })
     [
-        tool(TOOL_NAME, "Score AGENTS.md coverage out of 100 and suggest fixes. Supply text or path. Commands are never executed.", move check, []),
-        tool(COMPARE_TOOL, "Compare two inline AGENTS.md revisions. Report both scores and new, resolved and unchanged findings, even when scores match.", move revisions, ["before", "after"]),
+        tool(TOOL_NAME, "Check AGENTS.md", "Score AGENTS.md coverage out of 100 and suggest fixes. Supply text or path. Commands are never executed.", move check, [], .Some(report_schema())),
+        tool(COMPARE_TOOL, "Compare AGENTS.md revisions", "Compare two inline AGENTS.md revisions. Report both scores and new, resolved and unchanged findings, even when scores match.", move revisions, ["before", "after"], .None),
     ]
 }
 
-fn supported_protocols() -> Vec<str> {
-    ["2025-06-18", "2024-11-05"]
+fn legacy_protocols() -> Vec<str> {
+    [LATEST_LEGACY_PROTOCOL, "2025-06-18", "2024-11-05"]
 }
 
 fn field(v: std.json.Value, key: str) -> Option<std.json.Value> {
@@ -203,7 +368,10 @@ fn string_arg(args: std.json.Value, key: str) -> Arg {
     }
 }
 
-fn call_tool(id: std.json.Value, params: Option<std.json.Value>, root: str) -> str needs { std.sys.Fs } {
+/// Arguments that fail the tool's `inputSchema` are tool execution errors (`isError: true`),
+/// so the model can read the message and retry. Requests that fail the `CallToolRequest`
+/// schema itself (no name, `arguments` not an object) are protocol errors (`-32602`).
+fn call_tool(id: std.json.Value, era: Era, params: Option<std.json.Value>, root: str) -> str needs { std.sys.Fs } {
     let .Some(p) = params else {
         return error_reply(id, INVALID_PARAMS, "Invalid params: params must be an object with a tool name")
     }
@@ -223,54 +391,124 @@ fn call_tool(id: std.json.Value, params: Option<std.json.Value>, root: str) -> s
     }
     if name == COMPARE_TOOL {
         let .Text { value: before } = string_arg(args, "before") else {
-            return error_reply(id, INVALID_PARAMS, "Invalid params: before must be a string")
+            return tool_result(id, era, "Invalid arguments for tool ${COMPARE_TOOL}: before must be a string", .None, true)
         }
         let .Text { value: after } = string_arg(args, "after") else {
-            return error_reply(id, INVALID_PARAMS, "Invalid params: after must be a string")
+            return tool_result(id, era, "Invalid arguments for tool ${COMPARE_TOOL}: after must be a string", .None, true)
         }
-        return tool_result(id, compare(analyze(before), analyze(after)), false)
+        return tool_result(id, era, compare(analyze(before), analyze(after)), .None, false)
     }
     let text = string_arg(args, "text")
     if text is .WrongType {
-        return error_reply(id, INVALID_PARAMS, "Invalid params: text must be a string")
+        return tool_result(id, era, "Invalid arguments for tool ${TOOL_NAME}: text must be a string", .None, true)
     }
     let path = string_arg(args, "path")
     if path is .WrongType {
-        return error_reply(id, INVALID_PARAMS, "Invalid params: path must be a string")
+        return tool_result(id, era, "Invalid arguments for tool ${TOOL_NAME}: path must be a string", .None, true)
     }
     if text is .Text { value } && !value.trim().is_empty() {
-        return tool_result(id, render("AGENTS.md", analyze(value)), false)
+        let report = analyze(value)
+        return tool_result(id, era, render("AGENTS.md", report), .Some(report), false)
     }
     let .Text { value: rel } = path else {
-        return error_reply(id, INVALID_PARAMS, "Invalid params: pass a non-empty text or a path")
+        return tool_result(id, era, "Invalid arguments for tool ${TOOL_NAME}: pass non-empty text or a path", .None, true)
     }
     let .Some(full) = resolve_in_root(root, rel) else {
-        return tool_result(id, "refused ${rel}: path must be relative and stay inside the server root", true)
+        return tool_result(id, era, "refused ${rel}: path must be relative and stay inside the server root", .None, true)
     }
     let read: Option<str> = try { .Some(std.sys.Fs.read_text(full)?) } catch {
         std.sys.IoError { .. } => .None,
         std.Malformed { .. } => .None,
     }
     let .Some(contents) = read else {
-        return tool_result(id, "could not read ${rel}: missing, unreadable, or not UTF-8", true)
+        return tool_result(id, era, "could not read ${rel}: missing, unreadable, or not UTF-8", .None, true)
     }
-    tool_result(id, render(rel, analyze(contents)), false)
+    let report = analyze(contents)
+    tool_result(id, era, render(rel, report), .Some(report), false)
 }
 
+fn list_tools(id: std.json.Value, era: Era, params: Option<std.json.Value>) -> str {
+    // This server issues no `nextCursor`, so any cursor a client sends is one it did not get
+    // from us.
+    if params is .Some(p) && field(p, "cursor") is .Some(_) {
+        return error_reply(id, INVALID_PARAMS, "Invalid params: unknown cursor")
+    }
+    reply(id, move ListToolsResult {
+        result_type: result_type(era),
+        tools: tools(),
+        ttl_ms: if era == .Modern { .Some(LIST_TTL_MS) } else { .None },
+        cache_scope: if era == .Modern { .Some("public") } else { .None },
+        meta: result_meta(era),
+    })
+}
+
+fn discover(id: std.json.Value) -> str {
+    reply(id, move DiscoverResult {
+        result_type: "complete",
+        supported_versions: [MODERN_PROTOCOL],
+        capabilities: Capabilities { tools: Empty {} },
+        instructions: INSTRUCTIONS,
+        ttl_ms: LIST_TTL_MS,
+        cache_scope: "public",
+        meta: ResultMeta { server_info: server_info() },
+    })
+}
+
+/// Legacy handshake: echo a supported version, else answer with the newest legacy version.
 fn initialize(id: std.json.Value, params: Option<std.json.Value>) -> str {
     let requested = match params {
         .Some(p) => match field(p, "protocolVersion") {
-            .Some(v) => v.as_str() ?? LATEST_PROTOCOL,
-            .None => LATEST_PROTOCOL,
+            .Some(v) => v.as_str() ?? LATEST_LEGACY_PROTOCOL,
+            .None => LATEST_LEGACY_PROTOCOL,
         },
-        .None => LATEST_PROTOCOL,
+        .None => LATEST_LEGACY_PROTOCOL,
     }
-    let version = if supported_protocols().contains(requested) { requested } else { LATEST_PROTOCOL }
+    let version = if legacy_protocols().contains(requested) { requested } else { LATEST_LEGACY_PROTOCOL }
     reply(id, move InitializeResult {
         protocol_version: version,
         capabilities: Capabilities { tools: Empty {} },
-        server_info: ServerInfo { name: SERVER_NAME, version: SERVER_VERSION },
+        server_info: server_info(),
+        instructions: INSTRUCTIONS,
     })
+}
+
+enum MetaCheck {
+    /// No reserved `io.modelcontextprotocol/*` key in `_meta`: a legacy-era request.
+    Legacy,
+    Modern,
+    Invalid { message: str },
+    Unsupported { requested: str },
+}
+
+/// Decides the era from `params._meta`. A request that carries either of the reserved
+/// per-request fields is modern and must carry both with the right types.
+fn check_meta(params: Option<std.json.Value>) -> MetaCheck {
+    let .Some(p) = params else { return .Legacy }
+    let .Some(meta) = field(p, "_meta") else { return .Legacy }
+    if !meta.is_object() {
+        return .Invalid { message: "Invalid params: _meta must be an object" }
+    }
+    let version = field(meta, META_PROTOCOL_VERSION)
+    let caps = field(meta, META_CLIENT_CAPABILITIES)
+    if version is .None && caps is .None {
+        return .Legacy
+    }
+    let .Some(v) = version else {
+        return .Invalid { message: "Invalid params: _meta.${META_PROTOCOL_VERSION} is required" }
+    }
+    let .Some(requested) = v.as_str() else {
+        return .Invalid { message: "Invalid params: _meta.${META_PROTOCOL_VERSION} must be a string" }
+    }
+    let .Some(c) = caps else {
+        return .Invalid { message: "Invalid params: _meta.${META_CLIENT_CAPABILITIES} is required" }
+    }
+    if !c.is_object() {
+        return .Invalid { message: "Invalid params: _meta.${META_CLIENT_CAPABILITIES} must be an object" }
+    }
+    if requested != MODERN_PROTOCOL {
+        return .Unsupported { requested }
+    }
+    .Modern
 }
 
 /// Handles one newline-delimited JSON-RPC message. Returns the response to write, or `.None`
@@ -311,18 +549,38 @@ pub fn handle(line: [u8], root: str) -> Option<str> needs { std.sys.Fs } {
         return .Some(error_reply(id, INVALID_REQUEST, "Invalid Request: method must be a string"))
     }
     let params = field(doc, "params")
+    if params is .Some(p) && !p.is_object() && !p.is_null() {
+        return .Some(error_reply(id, INVALID_REQUEST, "Invalid Request: params must be an object"))
+    }
 
-    if method == "initialize" {
+    let era = match check_meta(params) {
+        .Invalid { message } => return .Some(error_reply(id, INVALID_PARAMS, message)),
+        .Unsupported { requested } => return .Some(unsupported_version_reply(id, requested)),
+        .Modern => Era.Modern,
+        .Legacy => if method == "server/discover" {
+            // Discovery exists only in the modern revision, so its `_meta` is not optional.
+            return .Some(error_reply(id, INVALID_PARAMS, "Invalid params: _meta.${META_PROTOCOL_VERSION} and _meta.${META_CLIENT_CAPABILITIES} are required"))
+        } else {
+            Era.Legacy
+        },
+    }
+
+    // `initialize` opens a legacy session; under the modern era it was removed, like `ping`.
+    if method == "initialize" && era == .Legacy {
         return .Some(initialize(id, params))
     }
-    if method == "ping" {
-        return .Some(reply(id, move Empty {}))
+    if method == "server/discover" {
+        return .Some(discover(id))
     }
     if method == "tools/list" {
-        return .Some(reply(id, move ListToolsResult { tools: tools() }))
+        return .Some(list_tools(id, era, params))
     }
     if method == "tools/call" {
-        return .Some(call_tool(id, params, root))
+        return .Some(call_tool(id, era, params, root))
+    }
+    // `ping` was removed in 2026-07-28; under the modern era it is an unknown method.
+    if method == "ping" && era == .Legacy {
+        return .Some(reply(id, move EmptyResult { result_type: .None, meta: .None }))
     }
     .Some(error_reply(id, METHOD_NOT_FOUND, "Method not found: ${method}"))
 }
@@ -366,7 +624,7 @@ pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
     }
 }
 
-// Tests. Each one below names the review finding it guards against.
+// Tests. Each one names the spec requirement or review finding it guards against.
 
 priv fn parse(out: Option<str>) -> std.json.Value fails { std.json.Bad } {
     std.json.Value.parse(out ?? "null")?
@@ -398,30 +656,93 @@ priv fn is_tool_error(v: std.json.Value) -> bool {
     match field(r, "isError") { .Some(b) => b.as_bool() ?? false, .None => false }
 }
 
-test "initialize echoes a supported protocol version and falls back otherwise" {
-    provide { std.sys.MemFs } {
-        let v = parse(handle("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"t\",\"version\":\"1\"}}}", "."))?
-        let r = v.get("result")?
-        assert r.get("protocolVersion")?.as_str() == .Some("2024-11-05")
-        assert r.get("serverInfo")?.get("name")?.as_str() == .Some(SERVER_NAME)
-        let old = parse(handle("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\"}}", "."))?
-        assert old.get("result")?.get("protocolVersion")?.as_str() == .Some(LATEST_PROTOCOL)
-        let none = parse(handle("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}", "."))?
-        assert none.get("result")?.get("protocolVersion")?.as_str() == .Some(LATEST_PROTOCOL)
+priv fn has_key(v: std.json.Value, key: str) -> bool {
+    field(v, key) is .Some(_)
+}
+
+/// A modern request envelope with valid `_meta`.
+priv fn modern(id: u64, method: str, extra: str) -> str {
+    let sep = if extra.is_empty() { "" } else { "," }
+    "{\"jsonrpc\":\"2.0\",\"id\":${id},\"method\":\"${method}\",\"params\":{${extra}${sep}\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientInfo\":{\"name\":\"t\",\"version\":\"1\"},\"io.modelcontextprotocol/clientCapabilities\":{}}}}"
+}
+
+priv fn legacy(id: u64, method: str, params: str) -> str {
+    if params.is_empty() {
+        "{\"jsonrpc\":\"2.0\",\"id\":${id},\"method\":\"${method}\"}"
+    } else {
+        "{\"jsonrpc\":\"2.0\",\"id\":${id},\"method\":\"${method}\",\"params\":${params}}"
     }
 }
 
-test "tools/list exposes distinct read-only schemas for checking and comparing" {
+priv const GOOD_TEXT: str = "# P\\n\\n## Setup\\n\\n```sh\\nmake\\n```\\n\\n## Test\\n\\nRun `make test`\\n\\n## Style\\n\\nlint, one commit per fix\\n"
+
+test "modern: server/discover returns versions, capabilities, identity, and cache hints" {
     provide { std.sys.MemFs } {
-        let v = parse(handle("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}", "."))?
-        let t = v.get("result")?.get("tools")?.at(0)?
+        let v = parse(handle(modern(1, "server/discover", ""), "."))?
+        let r = v.get("result")?
+        assert r.get("resultType")?.as_str() == .Some("complete")
+        assert r.get("supportedVersions")?.at(0)?.as_str() == .Some(MODERN_PROTOCOL)
+        assert r.get("capabilities")?.get("tools")?.is_object()
+        assert r.get("ttlMs")?.as_u64() == .Some(LIST_TTL_MS)
+        assert r.get("cacheScope")?.as_str() == .Some("public")
+        let info = r.get("_meta")?.get("io.modelcontextprotocol/serverInfo")?
+        assert info.get("name")?.as_str() == .Some(SERVER_NAME)
+        assert info.get("title")?.as_str() == .Some(SERVER_TITLE)
+        assert info.get("version")?.as_str() == .Some(SERVER_VERSION)
+        assert r.get("instructions")?.as_str() == .Some(INSTRUCTIONS)
+    }
+}
+
+test "modern: server/discover is served without clientInfo but not without required _meta fields" {
+    provide { std.sys.MemFs } {
+        let ok = parse(handle("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"server/discover\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}", "."))?
+        assert ok.get("result")?.get("supportedVersions")?.is_array()
+        for params in ["{}", "{\"_meta\":{}}", "{\"_meta\":{\"io.modelcontextprotocol/clientCapabilities\":{}}}", "{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\"}}", "{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":5,\"io.modelcontextprotocol/clientCapabilities\":{}}}", "{\"_meta\":\"x\"}"] {
+            let v = parse(handle("{\"jsonrpc\":\"2.0\",\"id\":101,\"method\":\"server/discover\",\"params\":${params}}", "."))?
+            assert error_code(v) == INVALID_PARAMS
+            assert v.get("id")?.as_u64() == .Some(101)
+        }
+        let no_params = parse(handle("{\"jsonrpc\":\"2.0\",\"id\":102,\"method\":\"server/discover\"}", "."))?
+        assert error_code(no_params) == INVALID_PARAMS
+    }
+}
+
+test "modern: an unsupported protocol version is -32022 with supported and requested" {
+    provide { std.sys.MemFs } {
+        let v = parse(handle("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/list\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"1900-01-01\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}", "."))?
+        assert error_code(v) == UNSUPPORTED_PROTOCOL_VERSION
+        assert v.get("id")?.as_u64() == .Some(7)
+        let data = v.get("error")?.get("data")?
+        assert data.get("requested")?.as_str() == .Some("1900-01-01")
+        assert data.get("supported")?.at(0)?.as_str() == .Some(MODERN_PROTOCOL)
+        // A legacy revision named in per-request _meta is not a modern version either.
+        let old = parse(handle("{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/list\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2025-11-25\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}", "."))?
+        assert error_code(old) == UNSUPPORTED_PROTOCOL_VERSION
+    }
+}
+
+test "modern: tools/list carries resultType, cache hints, serverInfo, title, schemas, annotations" {
+    provide { std.sys.MemFs } {
+        let v = parse(handle(modern(2, "tools/list", ""), "."))?
+        let r = v.get("result")?
+        assert r.get("resultType")?.as_str() == .Some("complete")
+        assert r.get("ttlMs")?.as_u64() == .Some(LIST_TTL_MS)
+        assert r.get("cacheScope")?.as_str() == .Some("public")
+        assert r.get("_meta")?.get("io.modelcontextprotocol/serverInfo")?.get("name")?.as_str() == .Some(SERVER_NAME)
+        assert !has_key(r, "nextCursor")
+        let t = r.get("tools")?.at(0)?
         assert t.get("name")?.as_str() == .Some(TOOL_NAME)
-        assert t.get("annotations")?.get("readOnlyHint")?.as_bool() == .Some(true)
+        assert t.get("title")?.as_str() == .Some("Check AGENTS.md")
         assert t.get("inputSchema")?.get("type")?.as_str() == .Some("object")
+        assert t.get("inputSchema")?.get("additionalProperties")?.as_bool() == .Some(false)
+        assert t.get("outputSchema")?.get("required")?.len() == 4
+        assert t.get("annotations")?.get("readOnlyHint")?.as_bool() == .Some(true)
+        assert t.get("annotations")?.get("openWorldHint")?.as_bool() == .Some(false)
         assert t.get("inputSchema")?.get("properties")?.get("path")?.get("type")?.as_str() == .Some("string")
-        let diff = v.get("result")?.get("tools")?.at(1)?
+        let diff = r.get("tools")?.at(1)?
         assert diff.get("name")?.as_str() == .Some(COMPARE_TOOL)
         assert diff.get("annotations")?.get("readOnlyHint")?.as_bool() == .Some(true)
+        assert !has_key(diff, "outputSchema")
         let schema = diff.get("inputSchema")?
         assert schema.get("required")?.at(0)?.as_str() == .Some("before")
         assert schema.get("required")?.at(1)?.as_str() == .Some("after")
@@ -434,28 +755,111 @@ test "comparison accepts an empty baseline but requires two strings" {
     provide { std.sys.MemFs } {
         let prefix = "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"compare_agents_md\",\"arguments\":"
         let v = parse(handle("${prefix}{\"before\":\"\",\"after\":\"Run `blood test`.\"}}}", "."))?
+        assert !is_tool_error(v)
         assert result_text(v).contains("0/100 -> 20/100")
         assert result_text(v).contains("resolved: tests (20)")
+        assert !has_key(v.get("result")?, "structuredContent")
         for args in ["{}", "{\"before\":\"a\"}", "{\"before\":false,\"after\":\"b\"}", "{\"before\":\"a\",\"after\":null}"] {
             let bad = parse(handle("${prefix}${args}}}", "."))?
-            assert error_code(bad) == INVALID_PARAMS
+            assert is_tool_error(bad)
+            assert result_text(bad).starts_with("Invalid arguments for tool compare_agents_md")
         }
     }
 }
 
-test "tools/call scores inline text" {
+test "modern: tools/call returns resultType, structuredContent, and serverInfo" {
     provide { std.sys.MemFs } {
-        let v = parse(handle("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"check_agents_md\",\"arguments\":{\"text\":\"# P\\n\\n## Setup\\n\\n```sh\\nmake\\n```\\n\\n## Test\\n\\nmake test\\n\\n## Style\\n\\nlint, one commit per fix\\n\"}}}", "."))?
-        assert !is_tool_error(v)
+        let v = parse(handle(modern(3, "tools/call", "\"name\":\"check_agents_md\",\"arguments\":{\"text\":\"${GOOD_TEXT}\"}"), "."))?
+        let r = v.get("result")?
+        assert r.get("resultType")?.as_str() == .Some("complete")
+        assert r.get("isError")?.as_bool() == .Some(false)
+        assert r.get("structuredContent")?.get("score")?.as_u64() == .Some(100)
+        assert r.get("structuredContent")?.get("findings")?.len() == 0
+        assert r.get("_meta")?.get("io.modelcontextprotocol/serverInfo")?.get("version")?.as_str() == .Some(SERVER_VERSION)
         assert result_text(v).contains("100/100")
     }
 }
 
-test "tools/call reads a path under the root through a swapped file system" {
+test "modern: ping and initialize are not methods of the 2026-07-28 revision" {
     provide { std.sys.MemFs } {
+        let ping = parse(handle(modern(4, "ping", ""), "."))?
+        assert error_code(ping) == METHOD_NOT_FOUND
+        assert ping.get("id")?.as_u64() == .Some(4)
+        let other = parse(handle(modern(5, "logging/setLevel", "\"level\":\"info\""), "."))?
+        assert error_code(other) == METHOD_NOT_FOUND
+        let init = parse(handle(modern(5, "initialize", "\"protocolVersion\":\"2025-11-25\""), "."))?
+        assert error_code(init) == METHOD_NOT_FOUND
+        let unknown = parse(handle(modern(6, "nope/nope", ""), "."))?
+        assert error_code(unknown) == METHOD_NOT_FOUND
+    }
+}
+
+test "modern: a notification carrying _meta still gets no reply" {
+    provide { std.sys.MemFs } {
+        assert handle("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":1,\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}", ".") is .None
+    }
+}
+
+test "legacy: initialize echoes a supported version and falls back to the newest legacy one" {
+    provide { std.sys.MemFs } {
+        for version in legacy_protocols() {
+            let v = parse(handle(legacy(1, "initialize", "{\"protocolVersion\":\"${version}\",\"capabilities\":{},\"clientInfo\":{\"name\":\"t\",\"version\":\"1\"}}"), "."))?
+            let r = v.get("result")?
+            assert r.get("protocolVersion")?.as_str() == .Some(version.clone())
+            assert r.get("serverInfo")?.get("name")?.as_str() == .Some(SERVER_NAME)
+            assert r.get("serverInfo")?.get("title")?.as_str() == .Some(SERVER_TITLE)
+            assert r.get("capabilities")?.get("tools")?.is_object()
+            assert r.get("instructions")?.as_str() == .Some(INSTRUCTIONS)
+            assert !has_key(r, "resultType")
+        }
+        // 2025-03-26 requires batching, which this server does not implement, so it is not offered.
+        for version in ["2025-03-26", "2026-07-28", "1900-01-01"] {
+            let v = parse(handle(legacy(1, "initialize", "{\"protocolVersion\":\"${version}\"}"), "."))?
+            assert v.get("result")?.get("protocolVersion")?.as_str() == .Some(LATEST_LEGACY_PROTOCOL)
+        }
+        let none = parse(handle(legacy(1, "initialize", ""), "."))?
+        assert none.get("result")?.get("protocolVersion")?.as_str() == .Some(LATEST_LEGACY_PROTOCOL)
+    }
+}
+
+test "legacy: tools/list and ping answer in the legacy shape" {
+    provide { std.sys.MemFs } {
+        let v = parse(handle(legacy(2, "tools/list", ""), "."))?
+        let r = v.get("result")?
+        assert r.get("tools")?.at(0)?.get("name")?.as_str() == .Some(TOOL_NAME)
+        assert !has_key(r, "resultType")
+        assert !has_key(r, "ttlMs")
+        assert !has_key(r, "cacheScope")
+        assert !has_key(r, "_meta")
+        let with_meta = parse(handle(legacy(2, "tools/list", "{\"_meta\":{\"progressToken\":\"p\"}}"), "."))?
+        assert with_meta.get("result")?.get("tools")?.is_array()
+        let ping = parse(handle(legacy(3, "ping", ""), "."))?
+        assert ping.get("result")?.is_object()
+        assert ping.get("result")?.len() == 0
+    }
+}
+
+test "pagination: a cursor this server never issued is -32602" {
+    provide { std.sys.MemFs } {
+        for params in ["{\"cursor\":\"x\"}", "{\"cursor\":\"\"}", "{\"cursor\":5}"] {
+            let v = parse(handle(legacy(9, "tools/list", params), "."))?
+            assert error_code(v) == INVALID_PARAMS
+        }
+        let m = parse(handle(modern(9, "tools/list", "\"cursor\":\"x\""), "."))?
+        assert error_code(m) == INVALID_PARAMS
+    }
+}
+
+test "tools/call scores inline text and a path under the root" {
+    provide { std.sys.MemFs } {
+        let inline = parse(handle(legacy(3, "tools/call", "{\"name\":\"check_agents_md\",\"arguments\":{\"text\":\"${GOOD_TEXT}\"}}"), "."))?
+        assert !is_tool_error(inline)
+        assert result_text(inline).contains("100/100")
+        assert !has_key(inline.get("result")?, "resultType")
+        assert inline.get("result")?.get("structuredContent")?.get("headings")?.as_u64() == .Some(4)
         std.sys.Fs.make_dir_all("/proj/docs")?
         std.sys.write_text("/proj/docs/AGENTS.md", "# P\n\n## Setup\n\n```sh\nmake\n```\n\n## Test\n\nmake test\n\n## Style\n\nlint, one commit per fix\n")?
-        let v = parse(handle("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"check_agents_md\",\"arguments\":{\"path\":\"docs/../docs/AGENTS.md\"}}}", "/proj"))?
+        let v = parse(handle(legacy(4, "tools/call", "{\"name\":\"check_agents_md\",\"arguments\":{\"path\":\"docs/../docs/AGENTS.md\"}}"), "/proj"))?
         assert !is_tool_error(v)
         assert result_text(v).contains("100/100")
     }
@@ -467,7 +871,7 @@ test "M1: absolute paths and escapes above the root are refused as tool errors" 
         std.sys.write_text("/etc/passwd", "root:x:0:0\n")?
         std.sys.Fs.make_dir_all("/proj")?
         for p in ["/etc/passwd", "../etc/passwd", "..", "a/../../etc/passwd"] {
-            let v = parse(handle("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"check_agents_md\",\"arguments\":{\"path\":\"${p}\"}}}", "/proj"))?
+            let v = parse(handle(legacy(5, "tools/call", "{\"name\":\"check_agents_md\",\"arguments\":{\"path\":\"${p}\"}}"), "/proj"))?
             assert is_tool_error(v)
             assert result_text(v).contains("inside the server root")
         }
@@ -476,28 +880,32 @@ test "M1: absolute paths and escapes above the root are refused as tool errors" 
     }
 }
 
-test "M4: neither path nor non-empty text is -32602" {
+test "tools: arguments that fail inputSchema are tool errors the model can correct" {
     provide { std.sys.MemFs } {
-        for args in ["{}", "{\"text\":\"\"}", "{\"text\":\"   \"}", "null"] {
-            let v = parse(handle("{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{\"name\":\"check_agents_md\",\"arguments\":${args}}}", "."))?
-            assert error_code(v) == INVALID_PARAMS
+        for args in ["{}", "{\"text\":\"\"}", "{\"text\":\"   \"}", "null", "{\"text\":5}", "{\"path\":[\"a\"]}"] {
+            let v = parse(handle(legacy(6, "tools/call", "{\"name\":\"check_agents_md\",\"arguments\":${args}}"), "."))?
+            assert v.get("id")?.as_u64() == .Some(6)
+            assert is_tool_error(v)
+            assert result_text(v).starts_with("Invalid arguments for tool check_agents_md")
         }
-        let no_params = parse(handle("{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\"}", "."))?
-        assert error_code(no_params) == INVALID_PARAMS
     }
 }
 
-test "H2: wrong-typed params are -32602 with the request id echoed" {
+test "tools: requests that fail the CallToolRequest schema are -32602 with the id echoed" {
     provide { std.sys.MemFs } {
-        let v = parse(handle("{\"jsonrpc\":\"2.0\",\"id\":77,\"method\":\"tools/call\",\"params\":{\"name\":\"check_agents_md\",\"arguments\":{\"text\":5}}}", "."))?
-        assert v.get("id")?.as_u64() == .Some(77)
-        assert error_code(v) == INVALID_PARAMS
-        let arr = parse(handle("{\"jsonrpc\":\"2.0\",\"id\":78,\"method\":\"tools/call\",\"params\":{\"name\":\"check_agents_md\",\"arguments\":{\"path\":[\"a\"]}}}", "."))?
-        assert arr.get("id")?.as_u64() == .Some(78)
-        assert error_code(arr) == INVALID_PARAMS
-        let not_obj = parse(handle("{\"jsonrpc\":\"2.0\",\"id\":79,\"method\":\"tools/call\",\"params\":{\"name\":\"check_agents_md\",\"arguments\":\"str\"}}", "."))?
-        assert not_obj.get("id")?.as_u64() == .Some(79)
+        let no_params = parse(handle(legacy(70, "tools/call", ""), "."))?
+        assert error_code(no_params) == INVALID_PARAMS
+        assert no_params.get("id")?.as_u64() == .Some(70)
+        let no_name = parse(handle(legacy(71, "tools/call", "{\"arguments\":{}}"), "."))?
+        assert error_code(no_name) == INVALID_PARAMS
+        let name_num = parse(handle(legacy(72, "tools/call", "{\"name\":5}"), "."))?
+        assert error_code(name_num) == INVALID_PARAMS
+        let not_obj = parse(handle(legacy(73, "tools/call", "{\"name\":\"check_agents_md\",\"arguments\":\"str\"}"), "."))?
         assert error_code(not_obj) == INVALID_PARAMS
+        assert not_obj.get("id")?.as_u64() == .Some(73)
+        let unknown = parse(handle(legacy(74, "tools/call", "{\"name\":\"nope\",\"arguments\":{}}"), "."))?
+        assert error_code(unknown) == INVALID_PARAMS
+        assert error_message(unknown) == "Unknown tool: nope"
     }
 }
 
@@ -505,7 +913,6 @@ test "M5: string ids and large integer ids are echoed verbatim" {
     provide { std.sys.MemFs } {
         let s = parse(handle("{\"jsonrpc\":\"2.0\",\"id\":\"abc\",\"method\":\"ping\"}", "."))?
         assert s.get("id")?.as_str() == .Some("abc")
-        assert s.get("result")?.is_object()
         let big = handle("{\"jsonrpc\":\"2.0\",\"id\":18446744073709551616,\"method\":\"ping\"}", ".") ?? ""
         assert big.contains("\"id\":18446744073709551616")
         let neg = parse(handle("{\"jsonrpc\":\"2.0\",\"id\":-1,\"method\":\"ping\"}", "."))?
@@ -537,27 +944,19 @@ test "H2/L2: parse errors are -32700 with a null id; invalid requests are -32600
         assert wrong_version.get("id")?.as_u64() == .Some(9)
         let no_method = parse(handle("{\"jsonrpc\":\"2.0\",\"id\":9}", "."))?
         assert error_code(no_method) == INVALID_REQUEST
+        let params_arr = parse(handle("{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"ping\",\"params\":[1]}", "."))?
+        assert error_code(params_arr) == INVALID_REQUEST
         let unknown = parse(handle("{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"nope/nope\"}", "."))?
         assert error_code(unknown) == METHOD_NOT_FOUND
     }
 }
 
-test "M2: an unknown tool is a -32602 protocol error" {
-    provide { std.sys.MemFs } {
-        let v = parse(handle("{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{\"name\":\"nope\",\"arguments\":{}}}", "."))?
-        assert error_code(v) == INVALID_PARAMS
-        assert error_message(v) == "Unknown tool: nope"
-        let no_name = parse(handle("{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{\"arguments\":{}}}", "."))?
-        assert error_code(no_name) == INVALID_PARAMS
-    }
-}
-
 test "C1: non-ASCII in echoed strings is answered, not trapped" {
     provide { std.sys.MemFs } {
-        let path = parse(handle("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"check_agents_md\",\"arguments\":{\"path\":\"docs/résumé-😀.md\"}}}", "."))?
+        let path = parse(handle(legacy(1, "tools/call", "{\"name\":\"check_agents_md\",\"arguments\":{\"path\":\"docs/résumé-😀.md\"}}"), "."))?
         assert is_tool_error(path)
         assert result_text(path).contains("résumé-😀")
-        let name = parse(handle("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ünï😀\"}}", "."))?
+        let name = parse(handle(legacy(1, "tools/call", "{\"name\":\"ünï😀\"}"), "."))?
         assert error_message(name) == "Unknown tool: ünï😀"
         let method = parse(handle("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"méthod/😀\"}", "."))?
         assert error_code(method) == METHOD_NOT_FOUND
@@ -573,7 +972,7 @@ test "H3: control characters in echoed strings come back as valid JSON" {
         }
         let v = std.json.Value.parse(raw)?
         assert error_message(v) == "Method not found: a\"b\\c\u{7}\u{8}\u{c}\n\u{1}"
-        let path = handle("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"check_agents_md\",\"arguments\":{\"path\":\"x\\\"y\\n\\u0001z\"}}}", ".") ?? ""
+        let path = handle(legacy(1, "tools/call", "{\"name\":\"check_agents_md\",\"arguments\":{\"path\":\"x\\\"y\\n\\u0001z\"}}"), ".") ?? ""
         assert std.json.Value.parse(path)?.get("result")?.get("isError")?.as_bool() == .Some(true)
     }
 }
@@ -630,7 +1029,7 @@ test "the root comes from BLOOD_MCP_ROOT when set" {
         std.sys.Fs.make_dir_all("/elsewhere")?
         std.sys.write_text("/elsewhere/AGENTS.md", "# only a title\n")?
         std.sys.Env.Test.set(ROOT_ENV, "/elsewhere")
-        std.sys.Stdio.Capture.feed_text("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"check_agents_md\",\"arguments\":{\"path\":\"AGENTS.md\"}}}\n")
+        std.sys.Stdio.Capture.feed_text("${legacy(1, "tools/call", "{\"name\":\"check_agents_md\",\"arguments\":{\"path\":\"AGENTS.md\"}}")}\n")
         serve()?
         let v = std.json.Value.parse(std.sys.Stdio.Capture.stdout_text()?.trim())?
         assert !is_tool_error(v)

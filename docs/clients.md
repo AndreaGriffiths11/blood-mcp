@@ -10,9 +10,55 @@ Run `goose configure`. Select **Add Extension**, then **Command-Line Extension**
 
 In Goose Desktop, use **Extensions > Add custom extension** with the same command and environment variable. See [Goose extension setup](https://goose-docs.ai/docs/getting-started/using-extensions/).
 
-## Copilot CLI and VS Code
+## Claude Desktop
 
-For the Copilot harness, merge this entry into `~/.copilot/mcp-config.json` (or `$COPILOT_HOME/mcp-config.json` if set). Replace both absolute paths. Keep personal paths out of shared repository configuration.
+Add the server to `claude_desktop_config.json` (Settings > Developer > Edit Config):
+
+```json
+{
+  "mcpServers": {
+    "blood-mcp": {
+      "command": "/absolute/path/to/blood-mcp/blood-mcp",
+      "env": { "BLOOD_MCP_ROOT": "/absolute/path/to/project" }
+    }
+  }
+}
+```
+
+## Cursor
+
+Add the same entry to `.cursor/mcp.json` in the project (or `~/.cursor/mcp.json` for every project):
+
+```json
+{
+  "mcpServers": {
+    "blood-mcp": {
+      "command": "/absolute/path/to/blood-mcp/blood-mcp",
+      "env": { "BLOOD_MCP_ROOT": "${workspaceFolder}" }
+    }
+  }
+}
+```
+
+## VS Code
+
+Create `.vscode/mcp.json` in the workspace (or add to the user `mcp.json` through **MCP: Open User Configuration**):
+
+```json
+{
+  "servers": {
+    "blood-mcp": {
+      "type": "stdio",
+      "command": "/absolute/path/to/blood-mcp/blood-mcp",
+      "env": { "BLOOD_MCP_ROOT": "${workspaceFolder}" }
+    }
+  }
+}
+```
+
+## Copilot CLI
+
+For the Copilot CLI, merge this entry into `~/.copilot/mcp-config.json` (or `$COPILOT_HOME/mcp-config.json` if set). Replace both absolute paths. Keep personal paths out of shared repository configuration.
 
 ```json
 {
@@ -48,12 +94,15 @@ The checker returns findings, not the source file. For a comparison, supply both
 | --- | --- |
 | The binary appears to hang in a terminal | It waits for newline-delimited JSON on stdin. Run `blood run examples/demo/main.blood` from the checkout to exercise it. |
 | Inline checks work but a file can't be read | Set `BLOOD_MCP_ROOT` explicitly, restart the server and pass a relative path. Check permissions and UTF-8 encoding. |
-| `isError: true` | The tool couldn't read the requested file or refused the path. Read the text in `result.content`. |
-| JSON-RPC `-32602` | Check the tool name and argument types. Use non-blank `text` or a `path` for checks, and two strings named `before` and `after` for comparisons. |
+| `isError: true` | The tool refused or couldn't read the path, or an argument was missing or of the wrong type. Read the text in `result.content`; it says which argument to fix. |
+| JSON-RPC `-32602` | Check the tool name, and that `arguments` is an object. Under the 2026-07-28 revision, also that `_meta` carries `io.modelcontextprotocol/protocolVersion` and `io.modelcontextprotocol/clientCapabilities`. |
+| JSON-RPC `-32022` | The per-request protocol version is not `2026-07-28`; `error.data.supported` lists what the server speaks. Clients on earlier revisions use `initialize` instead. |
 | Only one tool appears | Rebuild the executable, confirm the configured path and reconnect the client to refresh discovery. |
 
 ## Protocol details
 
-The server speaks [MCP 2025-06-18](https://modelcontextprotocol.io/specification/2025-06-18/server/tools) over stdio. It also negotiates `2024-11-05` when requested. Other versions receive `2025-06-18` for the client to accept or decline. It implements `initialize`, `ping`, `tools/list` and `tools/call`. There are no resources, prompts or HTTP endpoints.
+The server speaks the current MCP revision, [2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28), over stdio: every request carries its protocol version and client capabilities in `_meta`, `server/discover` reports `supportedVersions: ["2026-07-28"]`, every result carries `resultType` and `_meta["io.modelcontextprotocol/serverInfo"]`, and `server/discover` and `tools/list` carry `ttlMs`/`cacheScope` cache hints. `ping` and `initialize` are `-32601` under this revision, as the specification removed them.
 
-Requests use string or integer IDs. The server echoes the ID in the reply. Notifications have no ID and get no reply. JSON-RPC batches are rejected with `-32600`. Malformed JSON returns `-32700`; unknown methods return `-32601`.
+Clients on the earlier handshake revisions still work: an `initialize` request negotiates `2025-11-25`, `2025-06-18`, or `2024-11-05` (a request for any other version gets `2025-11-25`), and `ping`, `tools/list`, and `tools/call` then answer in that revision's shape. `2025-03-26` is not offered because it requires JSON-RPC batching; a batch gets `-32600`.
+
+Requests use string or integer IDs, echoed verbatim. Notifications have no ID and get no reply. Malformed JSON returns `-32700` with a null ID; unknown methods return `-32601`; an unknown `tools/list` cursor returns `-32602`. There are no resources, prompts or HTTP endpoints. [`SPEC-CONFORMANCE.md`](../SPEC-CONFORMANCE.md) has the requirement-by-requirement table.

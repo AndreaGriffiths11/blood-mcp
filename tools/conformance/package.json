@@ -1,0 +1,15 @@
+{
+  "name": "blood-mcp-conformance",
+  "private": true,
+  "type": "module",
+  "description": "Runs the official MCP conformance suite against the blood-mcp stdio binary through an HTTP bridge.",
+  "license": "MIT",
+  "scripts": {
+    "modern": "conformance server --url http://127.0.0.1:3000/mcp --spec-version 2026-07-28",
+    "legacy": "conformance server --url http://127.0.0.1:3001/mcp --spec-version 2025-11-25"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/conformance": "0.2.0",
+    "@modelcontextprotocol/sdk": "1.32.3"
+  }
+}

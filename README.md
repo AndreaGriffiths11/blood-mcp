@@ -44,7 +44,9 @@ On Linux, Blood targets `x86-64-v3` by default. To build a binary for older x86-
 | `check_agents_md` | `{"path":"AGENTS.md"}` or `{"text":"Run the tests."}` | Score, line and heading counts, suggested fixes |
 | `compare_agents_md` | `` {"before":"Run the tests.","after":"Run `blood test`."} `` | Both scores and new, resolved and unchanged findings |
 
-Both tools return text. Non-blank `text` wins over `path`. Comparison takes two **inline strings**, including empty strings for additions or deletions. It never reads Git history or writes files.
+Both tools return text; `check_agents_md` also returns the same report as `structuredContent` matching its `outputSchema` (`score`, `lines`, `headings`, `findings`). Non-blank `text` wins over `path`. Comparison takes two **inline strings**, including empty strings for additions or deletions. It never reads Git history or writes files.
+
+Problems the model can fix come back as tool results with `isError: true` and a message starting `Invalid arguments for tool …` (a missing or wrongly typed argument, a refused or unreadable path). Requests that are malformed at the protocol level (an unknown tool, `arguments` that is not an object) are JSON-RPC `-32602` errors.
 
 **File access:** Set `BLOOD_MCP_ROOT` to a trusted project directory. The default is the server's working directory. `path` can select any readable UTF-8 file under that root. Absolute paths and `..` escapes are refused, but symlinks can lead outside the root. Use inline text for untrusted examples. See the [client guide](docs/clients.md) for configuration and error handling.
 
@@ -64,6 +66,16 @@ Both tools return text. Non-blank `text` wins over `path`. Comparison takes two 
 The [scorer](check.blood) matches whole English words with ASCII case folding. It also flags missing test examples, unclosed fences, empty files and files over 300 lines without deducting extra points. A test example is a test keyword in inline backticks or a non-`#` line of a closed fence. The scanner handles common Markdown patterns, not every Markdown dialect.
 
 A nonexistent command can score full points. A concise, useful file in another language can score poorly. Check commands against the project before adopting them.
+
+## Protocol and conformance
+
+The server conforms to the current MCP revision, **2026-07-28**, and still serves clients on the earlier `initialize`-handshake revisions (`2025-11-25`, `2025-06-18`, `2024-11-05`). [`SPEC-CONFORMANCE.md`](SPEC-CONFORMANCE.md) maps every applicable MUST and SHOULD to the line or test that satisfies it, and records the decisions behind the ones that needed judgment. The [client guide](docs/clients.md#protocol-details) has the short version.
+
+Verification beyond `blood test`: the official [MCP conformance suite](https://github.com/modelcontextprotocol/conformance) in both eras (`tools/conformance/run.sh`), the official Python SDK in both eras (`tools/smoke/smoke.py`), the official TypeScript SDK, and the MCP Inspector CLI. All four run or are reproducible from the repository; see [Contributing](CONTRIBUTING.md).
+
+## CI
+
+[`ci.yml`](.github/workflows/ci.yml) runs on pushes to `main`, on pull requests, and on demand, for Linux x86-64 and macOS arm64: Blood 0.0.19 from a pinned installer commit and a checksum-verified release archive, `blood check`, `lint`, `test`, `build`, the tutorial demo, and on Linux a `BLOOD_CPU=generic` build, the Python SDK smoke test, and the conformance suite. [`latest.yml`](.github/workflows/latest.yml) runs the same job weekly against the newest Blood release as an early warning; it is not a required check.
 
 ## Contribute
 
